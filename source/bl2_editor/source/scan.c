@@ -256,11 +256,3 @@ void bl1_scan_start(uint64_t base) {
     OrbisPthread t;
     scePthreadCreate(&t, NULL, scan_thread, (void*)base, "bl1_scan");
 }
-    scePthreadExit(NULL);
-    return NULL;
-}
-
-void bl1_scan_start(uint64_t base) {
-    OrbisPthread t;
-    scePthreadCreate(&t, NULL, scan_thread, (void*)base, "bl1_scan");
-}
