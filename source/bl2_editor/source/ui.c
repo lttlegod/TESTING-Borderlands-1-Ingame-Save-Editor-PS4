@@ -50,14 +50,13 @@ static void setpos(float x, float y) {
 void ui_rect(float x, float y, float w, float h, float r, float g, float b, float a) {
     uintptr_t tex = *(uintptr_t*)(g_cv + CV_DEFAULT_TEX);
     if (!tex) return;
+    /* Borderlands 1's DrawTile has no colour parameter: colour comes from SetDrawColor */
+    uint8_t c[4] = {(uint8_t)(r * 255.0f), (uint8_t)(g * 255.0f), (uint8_t)(b * 255.0f), (uint8_t)(a * 255.0f)};
+    pe(g_cv, g_fn_setcolor, c);
     setpos(x, y);
-    struct __attribute__((packed)) {
-        uintptr_t tex; float xl, yl, u, v, ul, vl; float lc[4]; uint32_t clip; uint8_t blend, plane; uint8_t pad[2];
-    } p;
+    struct __attribute__((packed)) { uintptr_t tex; float xl, yl, u, v, ul, vl; } p;
     memset(&p, 0, sizeof(p));
     p.tex = tex; p.xl = w; p.yl = h; p.u = 0; p.v = 0; p.ul = 1; p.vl = 1;
-    p.lc[0] = r; p.lc[1] = g; p.lc[2] = b; p.lc[3] = a;
-    p.blend = 2;
     pe(g_cv, g_fn_drawtile, &p);
 }
 void ui_text(float x, float y, const char* s, float scale) {
