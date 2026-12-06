@@ -14,8 +14,8 @@
 #endif
 
 
-attr_public const char* g_pluginName = "bl2_editor";
-attr_public const char* g_pluginDesc = "Borderlands 2 in-game save editor";
+attr_public const char* g_pluginName = "bl1_editor";
+attr_public const char* g_pluginDesc = "Borderlands 1 in-game menu";
 attr_public const char* g_pluginAuth = "Toweliee";
 attr_public u32 g_pluginVersion = 0x00000550;
 
@@ -363,7 +363,7 @@ static void draw_menu(void) {
     ui_rect(x - 3 * s, y - 3 * s, w + 6 * s, h + 6 * s, bc.r, bc.g, bc.b, 0.90f);
     gradient(x, y, w, h, style_alpha());
     ui_color(255, 255, 255, 255);
-    ui_text(x + 20 * s, y + 12 * s, ob((char[23]){0}, (const unsigned char[]){0x18,0x35,0xaa,0x97,0x85,0xb4,0x42,0x76,0x72,0x34,0xd4,0xe6,0x9a,0xa2,0x5e,0x0b,0x1c,0x49,0xbd,0x89,0xf3,0xd5}, 22), 1.1f * s);
+    ui_text(x + 20 * s, y + 12 * s, "BL1 MENU (WIP)", 1.1f * s);
     ui_color(210, 240, 255, 255);
     ui_text(x + w - ui_text_width(ob((char[12]){0}, (const unsigned char[]){0x38,0x00,0xb8,0xe3,0xb9,0x82,0x71,0x5f,0x3b,0x14,0xf5}, 11), 0.7f * s) - 20 * s, y + 22 * s, ob((char[12]){0}, (const unsigned char[]){0x38,0x00,0xb8,0xe3,0xb9,0x82,0x71,0x5f,0x3b,0x14,0xf5}, 11), 0.7f * s);
 
@@ -508,9 +508,9 @@ static void open_menu(void) {
         int r = bl2_init();
         if (r == 0) r = ui_install(draw_menu, patch_ptr) == 0 ? 0 : -10;
         g_diag.ui_install_result = r;
-        if (r != 0) { NotifyStatic(TEX_ICON_SYSTEM, ob((char[37]){0}, (const unsigned char[]){0x18,0x35,0xaa,0x97,0x93,0x91,0x7d,0x47,0x3d,0x03,0xaa,0x8f,0xa2,0x82,0x6d,0x4f,0x6a,0x00,0xe6,0xd3,0xa9,0xc5,0x63,0x42,0x2f,0x04,0xf0,0xf3,0xdf,0xa4,0xdc,0x7d,0x53,0x2b,0x0b,0xe3}, 36)); return; }
+        if (r != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: load into gameplay first"); return; }
         g_ui_ready = true;
-    } else if (bl2_init() != 0) { NotifyStatic(TEX_ICON_SYSTEM, ob((char[37]){0}, (const unsigned char[]){0x18,0x35,0xaa,0x97,0x93,0x91,0x7d,0x47,0x3d,0x03,0xaa,0x8f,0xa2,0x82,0x6d,0x4f,0x6a,0x00,0xe6,0xd3,0xa9,0xc5,0x63,0x42,0x2f,0x04,0xf0,0xf3,0xdf,0xa4,0xdc,0x7d,0x53,0x2b,0x0b,0xe3}, 36)); return; }
+    } else if (bl2_init() != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: load into gameplay first"); return; }
     g_pending_load = 1;
     g_open = true;
     style_request_fonts();
@@ -520,7 +520,7 @@ static void hint_when_in_game(void) {
     static bool shown = false;
     static uint32_t reads = 0;
     if (shown || ++reads % 600) return;
-    if (bl2_in_gameplay()) { shown = true; NotifyStatic(ICON_URI, ob((char[41]){0}, (const unsigned char[]){0x12,0x16,0xf4,0xd3,0xf6,0xb9,0x27,0x13,0x79,0x51,0xc2,0x9c,0xee,0x99,0x63,0x0b,0x25,0x19,0xed,0xc9,0xe6,0x91,0x6c,0x46,0x62,0x23,0xcc,0xad,0x9e,0x8e,0x9d,0x6d,0x5f,0x79,0x3d,0xf3,0xdf,0xa1,0x9b,0x61}, 40)); }
+    if (bl2_init() == 0) { shown = true; NotifyStatic(ICON_URI, "Hold L3 + R3 to open the BL1 menu"); }
 }
 
 static void handle_buttons(int32_t api, int32_t handle, const ScePadData* d) {
@@ -623,14 +623,9 @@ s32 attr_public attr_entry plugin_load(s32 argc, const char* argv[]) {
     struct proc_info info;
     memset(&info, 0, sizeof(info));
     if (sys_sdk_proc_info(&info) != 0) return 0;
-{
-        char m[128];
-        snprintf(m, sizeof(m), "BL1 probe: proc=%s base=%llx",
-                 info.name, (unsigned long long)info.base_address);
-        NotifyStatic(TEX_ICON_SYSTEM, m);
+    {
         extern void bl1_scan_start(uint64_t base);
-        bl1_scan_start(info.base_address);
-        return 0;
+        bl1_scan_start(info.base_address);   /* one-time layout dump */
     }
     if (g_hooked) return 0;
     bl2_set_base(info.base_address);
@@ -644,7 +639,7 @@ s32 attr_public attr_entry plugin_load(s32 argc, const char* argv[]) {
     const uint8_t* pr = (const uint8_t*)(uint64_t)scePadRead;
     const uint8_t* prs = (const uint8_t*)(uint64_t)scePadReadState;
     if (pr[0] != 0x31 || pr[2] != 0xE9 || prs[0] != 0x31 || prs[2] != 0xE9) {
-        NotifyStatic(TEX_ICON_SYSTEM, ob((char[54]){0}, (const unsigned char[]){0x18,0x35,0xaa,0x97,0x93,0x91,0x7d,0x47,0x3d,0x03,0xaa,0x8f,0xbb,0x83,0x69,0x53,0x3a,0x0c,0xeb,0xd3,0xa3,0x81,0x24,0x4f,0x2b,0x03,0xd3,0xfc,0xdb,0x8d,0x9d,0x7f,0x1a,0x35,0x19,0xee,0xd9,0xa0,0x80,0x33,0x1f,0x71,0x1e,0xe0,0xda,0xed,0x84,0x64,0x45,0x22,0x01,0xe9,0xc1}, 53));
+        NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: unexpected libScePad layout - not hooking");
         return 0;
     }
     g_readExtPatch = (Patcher*)malloc(sizeof(Patcher)); g_readStateExtPatch = (Patcher*)malloc(sizeof(Patcher));
@@ -657,7 +652,7 @@ s32 attr_public attr_entry plugin_load(s32 argc, const char* argv[]) {
     install_abs_jump(g_readHook, (uint64_t)scePadRead, (void*)&scePadRead_hook);
     install_abs_jump(g_readStateHook, (uint64_t)scePadReadState, (void*)&scePadReadState_hook);
     g_hooked = true;
-    NotifyStatic(ICON_URI, ob((char[34]){0}, (const unsigned char[]){0x18,0x35,0xaa,0x97,0x85,0x94,0x62,0x56,0x72,0x34,0xf4,0xc6,0xba,0x82,0x7e,0x0b,0x1c,0x5c,0xa6,0x92,0xf6,0xc5,0x46,0x5a,0x62,0x35,0xef,0xe8,0xdb,0xb1,0x95,0x7e,0x5f}, 33));
+    NotifyStatic(ICON_URI, "BL1 menu loaded - hold L3+R3 in game (based on the BL2 editor by Toweliee)");
     return 0;
 }
 
