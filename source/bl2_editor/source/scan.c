@@ -335,9 +335,9 @@ static void dump_children(uint64_t owner, int maxlines) {
     }
 }
 
-static uint64_t find_class(int32_t nm, int32_t n_class) {
+static uint64_t find_class(int32_t nm, int32_t n_class, int32_t n_struct) {
     for (int i = 0; i < g_nobjs; i++)
-        if (g_objs[i].name == nm && g_objs[i].cname == n_class) return g_objs[i].addr;
+        if (g_objs[i].name == nm && (g_objs[i].cname == n_class || g_objs[i].cname == n_struct)) return g_objs[i].addr;
     return 0;
 }
 static uint64_t find_func(uint64_t owner, int32_t nm, int32_t n_function) {
@@ -371,59 +371,70 @@ static void dump_vtable(const char* label, uint64_t obj, uint64_t base) {
     }
 }
 
+static int lookup_obj(uint64_t addr) {
+    for (int i = 0; i < g_nobjs; i++) if (g_objs[i].addr == addr) return i;
+    return -1;
+}
+
+static void dump_bytes_and_pointers(const char* label, uint64_t at, int len) {
+    uint8_t b[0x80];
+    if (len > (int)sizeof(b)) len = (int)sizeof(b);
+    if (!rd(at, b, (size_t)len)) { DLOG("  %s @0x%lx: unreadable\n", label, (unsigned long)at); return; }
+    DLOG("  %s @0x%lx:\n", label, (unsigned long)at);
+    for (int r = 0; r < len; r += 16) {
+        char hx[16 * 3 + 1];
+        for (int q = 0; q < 16 && r + q < len; q++) snprintf(hx + q * 3, 4, "%02x ", b[r + q]);
+        DLOG("    +0x%02x: %s\n", r, hx);
+    }
+    for (int off = 0; off + 8 <= len; off += 8) {
+        uint64_t v; memcpy(&v, b + off, 8);
+        int k = lookup_obj(v);
+        if (k >= 0) {
+            char n1[64], n2[64];
+            get_name(g_objs[k].name, n1, sizeof(n1)); get_name(g_objs[k].cname, n2, sizeof(n2));
+            DLOG("    slot +0x%02x -> object 0x%lx  class=%s  name=%s\n", off, (unsigned long)v, n2, n1);
+        }
+    }
+}
+
 static void dump_reflection(uint64_t base) {
+    (void)base;
     static const char* k_classes[] = {
-        "Canvas", "WillowGameViewportClient", "Engine", "Player", "Controller", "PlayerController",
-        "WillowPlayerController", "Pawn", "WillowPawn", "WillowPlayerPawn", "Weapon", "WillowWeapon",
-        "WillowPlayerReplicationInfo", "ResourcePool", "WillowInventoryManager", "InventoryManager"
+        "ResourcePoolReference", "ResourcePoolDefinition", "ExperienceResourcePool", "AmmoResourcePool",
+        "WillowPlayerController", "WillowInventoryManager", "WillowItem", "WillowGameEngine"
     };
-    static const char* k_funcs[] = { "SetPos", "SetDrawColor", "DrawText", "DrawTile", "TextSize", "PostRender" };
-    static const char* k_extra[] = { "Class", "Function", "Canvas", "WillowGameViewportClient", "WillowGameEngine", "WillowPlayerController" };
+    static const char* k_extra[] = { "Class", "ScriptStruct", "WillowPlayerPawn" };
     int nc = (int)(sizeof(k_classes) / sizeof(k_classes[0]));
-    int nf = (int)(sizeof(k_funcs) / sizeof(k_funcs[0]));
-    int ne = (int)(sizeof(k_extra) / sizeof(k_extra[0]));
-    int32_t idx_c[16], idx_f[8], idx_e[8];
+    int32_t idx_c[16], idx_e[4];
 
     g_dump = fopen("/data/GoldHEN/bl1_dump.txt", "w");
-    DLOG("bl1 reflection dump: names=%d objects_header_ok\n", g_names_count);
+    DLOG("bl1 struct dump (v2): names=%d\n", g_names_count);
     if (!load_objects(g_gobj_addr)) { DLOG("could not load GObjects at 0x%lx\n", (unsigned long)g_gobj_addr); if (g_dump) fclose(g_dump); g_dump = NULL; return; }
     DLOG("loaded %d objects\n", g_nobjs);
     resolve_names(k_classes, nc, idx_c);
-    resolve_names(k_funcs, nf, idx_f);
-    resolve_names(k_extra, ne, idx_e);
-    int32_t n_class = idx_e[0], n_function = idx_e[1];
-    DLOG("class-name index=%d function-name index=%d\n", n_class, n_function);
+    resolve_names(k_extra, 3, idx_e);
+    int32_t n_class = idx_e[0], n_struct = idx_e[1];
+    DLOG("Class idx=%d ScriptStruct idx=%d\n", n_class, n_struct);
 
-    for (int c = 0; c < nc; c++) {
-        uint64_t cls = idx_c[c] >= 0 ? find_class(idx_c[c], n_class) : 0;
-        DLOG("\n== class %s (name idx %d) object=0x%lx\n", k_classes[c], idx_c[c], (unsigned long)cls);
-        if (cls) dump_children(cls, 400);
+    for (int k = 0; k < nc; k++) {
+        uint64_t cls = idx_c[k] >= 0 ? find_class(idx_c[k], n_class, n_struct) : 0;
+        DLOG("\n== %s (name idx %d) object=0x%lx\n", k_classes[k], idx_c[k], (unsigned long)cls);
+        if (cls) dump_children(cls, 120);
     }
 
-    uint64_t canvas = idx_c[0] >= 0 ? find_class(idx_c[0], n_class) : 0;
-    uint64_t vpc    = idx_c[1] >= 0 ? find_class(idx_c[1], n_class) : 0;
-    for (int f = 0; f < nf; f++) {
-        uint64_t owner = (f == 5) ? vpc : canvas;
-        uint64_t fn = (idx_f[f] >= 0 && owner) ? find_func(owner, idx_f[f], n_function) : 0;
-        DLOG("\n== function %s object=0x%lx\n", k_funcs[f], (unsigned long)fn);
-        if (fn) dump_children(fn, 60);
-    }
-
-    DLOG("\n== vtables (slot 64 is where the Borderlands 2 plugin expects ProcessEvent)\n");
-    dump_vtable("Canvas instance", idx_e[2] >= 0 ? find_instance(idx_e[2]) : 0, base);
-    dump_vtable("ViewportClient instance", idx_e[3] >= 0 ? find_instance(idx_e[3]) : 0, base);
-    dump_vtable("GameEngine instance", idx_e[4] >= 0 ? find_instance(idx_e[4]) : 0, base);
-    dump_vtable("PlayerController instance", idx_e[5] >= 0 ? find_instance(idx_e[5]) : 0, base);
-
-    uint64_t cv = idx_e[2] >= 0 ? find_instance(idx_e[2]) : 0;
-    uint8_t cb[0x120];
-    if (cv && rd(cv, cb, sizeof(cb))) {
-        DLOG("\n== Canvas instance bytes (0x%lx)\n", (unsigned long)cv);
-        for (int r = 0; r < 0x120; r += 16) {
-            char hx[16 * 3 + 1];
-            for (int q = 0; q < 16; q++) snprintf(hx + q * 3, 4, "%02x ", cb[r + q]);
-            DLOG("  +0x%03x: %s\n", r, hx);
-        }
+    DLOG("\n== live player data\n");
+    uint64_t pawn = idx_e[2] >= 0 ? find_instance(idx_e[2]) : 0;
+    if (!pawn) {
+        DLOG("  no WillowPlayerPawn instance found (load into a save before the scan runs)\n");
+    } else {
+        DLOG("  pawn=0x%lx\n", (unsigned long)pawn);
+        dump_bytes_and_pointers("HealthPool struct (pawn+0x490)", pawn + 0x490, 0x30);
+        dump_bytes_and_pointers("ShieldArmor struct (pawn+0x850)", pawn + 0x850, 0x30);
+        uint64_t wpn = 0;
+        if (rd(pawn + 0x5d0, &wpn, 8) && wpn) {
+            DLOG("  current weapon=0x%lx\n", (unsigned long)wpn);
+            dump_bytes_and_pointers("AmmoPool struct (weapon+0x4b8)", wpn + 0x4b8, 0x30);
+        } else DLOG("  no weapon equipped\n");
     }
     DLOG("\ndump finished\n");
     if (g_dump) fclose(g_dump);
