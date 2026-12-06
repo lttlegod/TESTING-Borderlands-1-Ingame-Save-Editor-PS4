@@ -53,7 +53,7 @@ static bool match_at(const uint8_t* b, size_t len, int off, bool wide, const cha
 /* returns the string offset (and sets *wide) if the entry at e starts with 'want' */
 static int name_off_of(uint64_t e, const char* want, bool* wide) {
     uint8_t b[0x60];
-    if (!e || (e & 7) || !rd(e, b, sizeof(b))) return -1;
+    if (!e || !rd(e, b, sizeof(b))) return -1;
     for (int off = 0x04; off <= 0x30; off += 4) {
         if (match_at(b, sizeof(b), off, false, want)) { *wide = false; return off; }
         if (match_at(b, sizeof(b), off, true, want))  { *wide = true;  return off; }
@@ -156,7 +156,24 @@ static int scan_pass(uint64_t base, int mode) {
                 }
             } else {
                 int valid;
-                if (is_gobjects(buf + i, self, &valid)) {
+                bool isg = is_gobjects(buf + i, self, &valid);
+                if (!isg && g_diag_n < 6 && self != g_names_addr) {
+                    int32_t mx; memcpy(&mx, buf + i + 12, 4);
+                    uint64_t pp[8];
+                    if ((p & 7) == 0 && cnt <= 3000000 && mx >= cnt && mx <= cnt * 4 + 4096 && rd(p, pp, sizeof(pp))) {
+                        int shown = 0;
+                        for (int k = 1; k < 8 && shown < 2; k++) {
+                            uint8_t ob2[0x70];
+                            if (!pp[k] || !rd(pp[k], ob2, sizeof(ob2))) continue;
+                            char hx[0x70 * 3 + 1];
+                            for (int q = 0; q < 0x70; q++) snprintf(hx + q * 3, 4, "%02x ", ob2[q]);
+                            LOG("  obj-near-miss table=0x%lx count=%d obj[%d]=0x%lx bytes: %s\n", (unsigned long)self, cnt, k, (unsigned long)pp[k], hx);
+                            shown++;
+                        }
+                        if (shown) g_diag_n++;
+                    }
+                }
+                if (isg) {
                     LOG("GOBJECTS addr=0x%lx  offset_from_base=0x%lx  count=%d  valid_samples=%d/48  data=0x%lx\n",
                         (unsigned long)self, (unsigned long)(self - base), cnt, valid, (unsigned long)p);
                     uint64_t ptrs[24];
@@ -240,6 +257,7 @@ static void* scan_thread(void* arg) {
         char s[48];
         for (int i = 0; i < 6; i++) { if (get_name(i, s, sizeof(s))) LOG("    name[%d]=%s\n", i, s); }
         check_class_names();
+        g_diag_n = 0;
         int go = scan_pass(base, 1);
         if (!go) { LOG("GObjects not found yet\n"); continue; }
         done = true;
