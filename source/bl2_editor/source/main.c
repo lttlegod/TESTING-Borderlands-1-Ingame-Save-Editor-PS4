@@ -623,7 +623,13 @@ s32 attr_public attr_entry plugin_load(s32 argc, const char* argv[]) {
     struct proc_info info;
     memset(&info, 0, sizeof(info));
     if (sys_sdk_proc_info(&info) != 0) return 0;
-    if (strcmp(info.name, "MAGNOLIA.elf") != 0) return 0;
+        {
+        char m[128];
+        snprintf(m, sizeof(m), "BL1 probe: proc=%s base=%llx",
+                 info.name, (unsigned long long)info.base_address);
+        NotifyStatic(TEX_ICON_SYSTEM, m);
+        return 0;
+    }
     if (g_hooked) return 0;
     bl2_set_base(info.base_address);
     style_init("/data/GoldHEN/bl2_editor_style.ini", bl2_fonts, bl2_object_name);
