@@ -1,0 +1,63 @@
+name: Build BL1 plugin
+
+on:
+  workflow_dispatch:
+  push:
+    paths-ignore:
+      - "**/*.md"
+      - "**/*.txt"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+        with:
+          path: fork
+
+      - name: Checkout GoldHEN plugins repo
+        uses: actions/checkout@v4
+        with:
+          repository: GoldHEN/GoldHEN_Plugins_Repository
+          path: gh
+
+      - name: Checkout GoldHEN plugin SDK
+        uses: actions/checkout@v4
+        with:
+          repository: GoldHEN/GoldHEN_Plugins_SDK
+          path: SDK
+
+      - name: Setup
+        run: |
+          sudo apt-get install -y llvm lld
+          echo "OO_PS4_TOOLCHAIN=$GITHUB_WORKSPACE/OpenOrbis/PS4Toolchain" >> $GITHUB_ENV
+          echo "GOLDHEN_SDK=$GITHUB_WORKSPACE/SDK" >> $GITHUB_ENV
+
+      - name: Download OpenOrbis toolchain
+        run: curl -sL https://github.com/illusion0001/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz | tar xz -C ./
+
+      - name: Build GoldHEN SDK
+        run: make -C "$GOLDHEN_SDK" PRINTF=1 DEBUGFLAGS=1
+
+      - name: Prepare plugin
+        run: |
+          P=gh/plugin_src/bl1_editor
+          mkdir -p $P/source $P/include gh/bin/plugins/prx_final gh/bin/plugins/elf_final
+          cp fork/source/bl2_editor/source/*.c $P/source/
+          cp fork/source/bl2_editor/include/*.h $P/include/
+          sed -e 's/^LIBS := .*/LIBS := -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule -lScePad -lSceSystemService -lSceUserService/' \
+              -e 's/^EXTRAFLAGS := .*/EXTRAFLAGS := $(DEBUG_FLAGS) $(LOG_TYPE) -fcolor-diagnostics -Wall -Wno-c99-designator -fvisibility=hidden/' \
+              -e 's/\$(O_FLAG)/-O2/' \
+              gh/plugin_src/plugin_template/Makefile > $P/Makefile
+
+      - name: Build plugin
+        working-directory: gh/plugin_src/bl1_editor
+        run: make DEBUG=0 PRINTF=1
+
+      - name: Upload plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: bl1_editor_prx
+          path: gh/bin/plugins/prx_final/bl1_editor.prx
+          if-no-files-found: error
