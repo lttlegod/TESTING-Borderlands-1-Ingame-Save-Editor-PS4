@@ -465,14 +465,4 @@ static void* scan_thread(void* arg) {
 void bl1_scan_start(uint64_t base) {
     OrbisPthread t;
     scePthreadCreate(&t, NULL, scan_thread, (void*)base, "bl1_scan");
-}ifyStatic(TEX_ICON_SYSTEM, done ? "BL1 scan done - read bl1_scan.txt" : "BL1 scan ended - read bl1_scan.txt");
-    if (g_log) fclose(g_log);
-    if (g_tmp >= 0) sceKernelClose(g_tmp);
-    scePthreadExit(NULL);
-    return NULL;
-}
-
-void bl1_scan_start(uint64_t base) {
-    OrbisPthread t;
-    scePthreadCreate(&t, NULL, scan_thread, (void*)base, "bl1_scan");
 }
