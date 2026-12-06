@@ -4,14 +4,14 @@
 #include "plugin_common.h"
 #include "bl2.h"
 
-#define GNAMES_OFF   0x2482BF0
-#define GOBJECTS_OFF 0x2503100
+#define GNAMES_OFF   0x21A5EB0
+#define GOBJECTS_OFF 0x2226330
 #define O_OUTER 0x40
 #define O_NAME  0x48
 #define O_CLASS 0x50
 #define P_OFFSET 0x7C
-#define POOL_VALUE 0xA0
-#define POOL_OWNER 0x158
+#define POOL_VALUE 0x98
+#define POOL_OWNER 0x150
 #define CURRENCY_STRIDE 20
 #define CURRENCY_VALUE  0x0C
 #define BACKPACK_LIMIT 200
@@ -77,7 +77,7 @@ int bl2_init(void) {
     if (!g_pc || !g_pri) return -1;
     if (g_off_skill < 0) {
         g_off_skill    = prop_offset(n_pri, name_index("GeneralSkillPoints"));
-        g_off_currency = prop_offset(n_pri, name_index("Currency"));
+        g_off_currency = prop_offset(n_pri, name_index("CurrencyOnHand"));
         g_off_tokens   = prop_offset(n_pc,  name_index("BadassTokensAvailable"));
     }
     g_xp_pool = 0;
@@ -433,15 +433,15 @@ static int get_i32(uintptr_t obj, int32_t off, int64_t* out) {
 static int set_i32(uintptr_t obj, int32_t off, int64_t v) {
     if (!obj || off < 0) return -1; *(int32_t*)(obj + off) = (int32_t)v; return 0;
 }
+/* Borderlands 1 has one currency (cash): CurrencyOnHand, followed by LastKnownCurrencyOnHand */
 static int get_currency(int idx, int64_t* out) {
-    if (!g_pri || g_off_currency < 0) return -1;
-    *out = *(int32_t*)(g_pri + g_off_currency + idx * CURRENCY_STRIDE + CURRENCY_VALUE); return 0;
+    if (idx != CUR_CREDITS || !g_pri || g_off_currency < 0) return -1;
+    *out = *(int32_t*)(g_pri + g_off_currency); return 0;
 }
 static int set_currency(int idx, int64_t v) {
-    if (!g_pri || g_off_currency < 0) return -1;
-    uintptr_t e = g_pri + g_off_currency + idx * CURRENCY_STRIDE;
-    *(int32_t*)(e + CURRENCY_VALUE) = (int32_t)v;
-    *(int32_t*)(e + CURRENCY_VALUE + 4) = (int32_t)v;
+    if (idx != CUR_CREDITS || !g_pri || g_off_currency < 0) return -1;
+    *(int32_t*)(g_pri + g_off_currency) = (int32_t)v;
+    *(int32_t*)(g_pri + g_off_currency + 4) = (int32_t)v;
     return 0;
 }
 
@@ -737,8 +737,8 @@ int bl2_prof_set(int which, int64_t v) {
     return 0;
 }
 
-#define POOL_MAX     0x88
-#define POOLREF_DATA 0x10
+#define POOL_MAX     0x80
+#define POOLREF_DATA -1   /* unknown for BL1 until the struct dump is read */
 #define WPP_VTABLE   0x22B6800
 #define SPEED_SLOT   0xD00
 #define SPEED_FN     0x10D2030
@@ -780,6 +780,7 @@ static uintptr_t live_pc(void) {
 }
 uintptr_t bl2_live_pc(void) { return cheats_init() == 0 ? live_pc() : 0; }
 static uintptr_t pool_ref(uintptr_t obj, int32_t off) {
+    if (POOLREF_DATA < 0) return 0;   /* layout not known yet: do nothing rather than risk a crash */
     return (obj && off >= 0) ? *(uintptr_t*)(obj + off + POOLREF_DATA) : 0;
 }
 static void refill(uintptr_t pool) {
@@ -835,6 +836,7 @@ void bl2_backpack_keep(void) {
 }
 
 uintptr_t bl2_speed_slot(void) {
+    return 0;   /* Borderlands 2 address, not valid in Borderlands 1 */
     if (!g_base) return 0;
     uintptr_t slot = g_base + WPP_VTABLE + SPEED_SLOT;
     return *(uintptr_t*)slot == g_base + SPEED_FN ? slot : 0;
