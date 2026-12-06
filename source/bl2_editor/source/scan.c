@@ -9,7 +9,7 @@
 
 #define SCAN_FILE "/data/GoldHEN/bl1_scan.txt"
 #define TMP_FILE  "/data/GoldHEN/bl1_scan.tmp"
-#define SCAN_SPAN 0x5000000ULL
+#define SCAN_SPAN 0x10000000ULL
 #define CHUNK     0x40000
 #define STEP      (CHUNK - 16)
 #define PAGE      0x1000
@@ -35,14 +35,29 @@ static bool rd(uint64_t addr, void* out, size_t n) {
 static uint64_t g_names_data = 0;
 static int32_t  g_names_count = 0;
 static int      g_name_off = -1;
+static bool     g_name_wide = false;
 static uint64_t g_names_addr = 0;
 
-static int name_off_of(uint64_t e, const char* want) {
-    uint8_t b[0x40];
-    if (!e || (e & 7) || !rd(e, b, sizeof(b))) return -1;
+/* does the text 'want' sit at b+off, either as plain bytes or as 16-bit characters? */
+static bool match_at(const uint8_t* b, size_t len, int off, bool wide, const char* want) {
     size_t L = strlen(want);
-    for (int off = 0x08; off <= 0x30; off += 4)
-        if (off + L + 1 <= sizeof(b) && memcmp(b + off, want, L + 1) == 0) return off;
+    size_t step = wide ? 2 : 1;
+    if (off + (L + 1) * step > len) return false;
+    for (size_t i = 0; i <= L; i++) {
+        if (b[off + i * step] != (uint8_t)want[i]) return false;
+        if (wide && b[off + i * step + 1] != 0) return false;
+    }
+    return true;
+}
+
+/* returns the string offset (and sets *wide) if the entry at e starts with 'want' */
+static int name_off_of(uint64_t e, const char* want, bool* wide) {
+    uint8_t b[0x60];
+    if (!e || (e & 7) || !rd(e, b, sizeof(b))) return -1;
+    for (int off = 0x04; off <= 0x30; off += 4) {
+        if (match_at(b, sizeof(b), off, false, want)) { *wide = false; return off; }
+        if (match_at(b, sizeof(b), off, true, want))  { *wide = true;  return off; }
+    }
     return -1;
 }
 
@@ -51,24 +66,26 @@ static bool get_name(int32_t idx, char* out, size_t n) {
     if (g_name_off < 0 || idx < 0 || idx >= g_names_count) return false;
     uint64_t e = 0;
     if (!rd(g_names_data + (uint64_t)idx * 8, &e, 8) || !e) return false;
-    uint8_t b[0x60];
+    uint8_t b[0x80];
     if (!rd(e, b, sizeof(b))) return false;
-    size_t k = 0;
-    for (; k + 1 < n && g_name_off + k < sizeof(b) && b[g_name_off + k]; k++) out[k] = (char)b[g_name_off + k];
+    size_t step = g_name_wide ? 2 : 1, k = 0;
+    for (; k + 1 < n && g_name_off + (k + 1) * step <= sizeof(b) && b[g_name_off + k * step]; k++)
+        out[k] = (char)b[g_name_off + k * step];
     out[k] = 0;
     return k > 0;
 }
 
-static bool is_gnames(const uint8_t* t, int* nameoff) {
+static bool is_gnames(const uint8_t* t, int* nameoff, bool* wide) {
     uint64_t p; int32_t cnt, mx;
     memcpy(&p, t, 8); memcpy(&cnt, t + 8, 4); memcpy(&mx, t + 12, 4);
-    if (p < 0x10000 || (p & 7) || cnt < 20000 || cnt > 600000 || mx < cnt || mx > cnt * 4 + 4096) return false;
+    if (p < 0x10000 || (p & 7) || cnt < 3000 || cnt > 800000 || mx < cnt || mx > cnt * 4 + 4096) return false;
     uint64_t e[3];
     if (!rd(p, e, sizeof(e))) return false;
-    int o0 = name_off_of(e[0], "None");
+    bool w0 = false, w1 = false;
+    int o0 = name_off_of(e[0], "None", &w0);
     if (o0 < 0) return false;
-    if (name_off_of(e[1], "ByteProperty") != o0) return false;
-    *nameoff = o0;
+    if (name_off_of(e[1], "ByteProperty", &w1) != o0 || w1 != w0) return false;
+    *nameoff = o0; *wide = w0;
     return true;
 }
 
@@ -99,6 +116,7 @@ static bool is_gobjects(const uint8_t* t, uint64_t self, int* valid_out) {
 }
 
 /* mode 0: look for GNames, mode 1: look for GObjects. Returns hits logged. */
+static int g_diag_n = 0;
 static int scan_pass(uint64_t base, int mode) {
     static uint8_t buf[CHUNK];
     int hits = 0;
@@ -113,15 +131,28 @@ static int scan_pass(uint64_t base, int mode) {
         for (size_t i = 0; i + 16 <= CHUNK && hits < 6; i += 8) {
             uint64_t p; int32_t cnt;
             memcpy(&p, buf + i, 8); memcpy(&cnt, buf + i + 8, 4);
-            if (p < 0x10000 || cnt < 20000) continue;
+            if (p < 0x10000 || cnt < 3000) continue;
             uint64_t self = a + i;
             if (mode == 0) {
-                int off;
-                if (is_gnames(buf + i, &off)) {
-                    LOG("GNAMES  addr=0x%lx  offset_from_base=0x%lx  count=%d  string_offset=0x%x  data=0x%lx\n",
-                        (unsigned long)self, (unsigned long)(self - base), cnt, off, (unsigned long)p);
-                    if (!g_names_addr) { g_names_addr = self; g_names_data = p; g_names_count = cnt; g_name_off = off; }
+                int off; bool wide = false;
+                if (is_gnames(buf + i, &off, &wide)) {
+                    LOG("GNAMES  addr=0x%lx  offset_from_base=0x%lx  count=%d  string_offset=0x%x  wide=%d  data=0x%lx\n",
+                        (unsigned long)self, (unsigned long)(self - base), cnt, off, wide, (unsigned long)p);
+                    if (!g_names_addr) { g_names_addr = self; g_names_data = p; g_names_count = cnt; g_name_off = off; g_name_wide = wide; }
                     hits++;
+                } else {
+                    /* diagnostics: array-looking things whose first entry we can read */
+                    int32_t mx; memcpy(&mx, buf + i + 12, 4);
+                    if ((p & 7) == 0 && cnt <= 800000 && mx >= cnt && mx <= cnt * 4 + 4096 && g_diag_n < 14) {
+                        uint64_t e0;
+                        uint8_t hb[0x30];
+                        if (rd(p, &e0, 8) && e0 && rd(e0, hb, sizeof(hb))) {
+                            g_diag_n++;
+                            char hx[0x30 * 3 + 1];
+                            for (int q = 0; q < 0x30; q++) snprintf(hx + q * 3, 4, "%02x ", hb[q]);
+                            LOG("  near-miss at 0x%lx count=%d first entry bytes: %s\n", (unsigned long)self, cnt, hx);
+                        }
+                    }
                 }
             } else {
                 int valid;
@@ -166,16 +197,30 @@ static void check_class_names(void) {
         if (!rd(g_names_data + (uint64_t)base * 8, ptrs, (size_t)n * 8)) continue;
         for (int k = 0; k < n; k++) {
             if (!ptrs[k]) continue;
-            uint8_t b[0x60];
+            uint8_t b[0x80];
             if (!rd(ptrs[k], b, sizeof(b))) continue;
             for (int w = 0; w < nw; w++) {
                 if (found[w] >= 0) continue;
-                size_t L = strlen(want[w]);
-                if (g_name_off + L + 1 <= sizeof(b) && memcmp(b + g_name_off, want[w], L + 1) == 0) found[w] = base + k;
+                if (match_at(b, sizeof(b), g_name_off, g_name_wide, want[w])) found[w] = base + k;
             }
         }
     }
     for (int w = 0; w < nw; w++) LOG("NAME %-30s index=%d\n", want[w], found[w]);
+}
+
+static void log_regions(uint64_t base) {
+    uint8_t t[8];
+    uint64_t start = 0; bool in = false;
+    int runs = 0;
+    for (uint64_t a = base; a <= base + SCAN_SPAN; a += PAGE) {
+        bool ok = a < base + SCAN_SPAN && rd(a, t, 8);
+        if (ok && !in) { start = a; in = true; }
+        if (!ok && in) {
+            if (runs < 40) LOG("  readable 0x%lx - 0x%lx (%lu KB)\n", (unsigned long)start, (unsigned long)a, (unsigned long)((a - start) >> 10));
+            runs++; in = false;
+        }
+    }
+    LOG("  %d readable regions between 0x%lx and 0x%lx\n", runs, (unsigned long)base, (unsigned long)(base + SCAN_SPAN));
 }
 
 static void* scan_thread(void* arg) {
@@ -188,7 +233,8 @@ static void* scan_thread(void* arg) {
         sceKernelUsleep(attempt == 1 ? 60000000u : 45000000u);
         LOG("--- attempt %d ---\n", attempt);
         NotifyStatic(TEX_ICON_SYSTEM, "BL1 scan running...");
-        g_names_addr = 0;
+        g_names_addr = 0; g_diag_n = 0;
+        if (attempt == 1) log_regions(base);
         int gn = scan_pass(base, 0);
         if (!gn) { LOG("GNames not found yet\n"); continue; }
         char s[48];
@@ -202,6 +248,14 @@ static void* scan_thread(void* arg) {
     NotifyStatic(TEX_ICON_SYSTEM, done ? "BL1 scan done - read bl1_scan.txt" : "BL1 scan ended - read bl1_scan.txt");
     if (g_log) fclose(g_log);
     if (g_tmp >= 0) sceKernelClose(g_tmp);
+    scePthreadExit(NULL);
+    return NULL;
+}
+
+void bl1_scan_start(uint64_t base) {
+    OrbisPthread t;
+    scePthreadCreate(&t, NULL, scan_thread, (void*)base, "bl1_scan");
+}
     scePthreadExit(NULL);
     return NULL;
 }
