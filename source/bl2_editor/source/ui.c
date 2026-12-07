@@ -2,12 +2,13 @@
 #include <stdbool.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdarg.h>
 #include "bl2.h"
 #include "ui.h"
 #include "style.h"
 
-#define PE_SLOT        (0x200 / 8)
+static int g_pe_slot = 64;   /* replaced by the slot the probe finds (bl1_pe_slot.txt) */
 #define PC_MYHUD       0x8C0
 #define HUD_CANVAS     0x270
 #define CV_FONT        0x60
@@ -15,9 +16,10 @@
 #define CV_CLIPY       0x74
 #define CV_DEFAULT_TEX 0xC0
 
-typedef void (*ProcessEvent_t)(void* self, void* fn, void* parms);
+typedef void (*ProcessEvent_t)(void* self, void* fn, void* parms, void* result);
 
 /* tiny file logger so problems can be diagnosed without a PC */
+void bl1_probe_install(void** vt, int which, void (*patch_ptr)(uint64_t at, uint64_t value));
 void bl1_log(const char* fmt, ...) {
     FILE* f = fopen("/data/GoldHEN/bl1_log.txt", "a");
     if (!f) return;
@@ -44,8 +46,8 @@ static FString fstr(const char* s) {
 }
 
 static void pe(uintptr_t obj, uintptr_t fn, void* parms) {
-    ProcessEvent_t f = (ProcessEvent_t)(*(void***)obj)[PE_SLOT];
-    f((void*)obj, (void*)fn, parms);
+    ProcessEvent_t f = (ProcessEvent_t)(*(void***)obj)[g_pe_slot];
+    f((void*)obj, (void*)fn, parms, NULL);
 }
 
 static uintptr_t g_cv;
@@ -108,8 +110,8 @@ static ProcessEvent_t g_orig_pe_hud;
 static uintptr_t g_fn_hud_postrender;
 static int32_t g_hud_canvas_off = -1;
 static volatile uint32_t g_hud_hits;
-static void __attribute__((force_align_arg_pointer)) hud_pe_hook(void* self, void* fn, void* parms) {
-    g_orig_pe_hud(self, fn, parms);
+static void __attribute__((force_align_arg_pointer)) hud_pe_hook(void* self, void* fn, void* parms, void* result) {
+    g_orig_pe_hud(self, fn, parms, result);
     if ((uintptr_t)fn != g_fn_hud_postrender || !g_draw_cb || g_hud_canvas_off < 0) return;
     uintptr_t cv = *(uintptr_t*)((uintptr_t)self + g_hud_canvas_off);
     g_hud_hits++;
@@ -117,7 +119,7 @@ static void __attribute__((force_align_arg_pointer)) hud_pe_hook(void* self, voi
     draw_on_canvas(cv);
 }
 
-static void __attribute__((force_align_arg_pointer)) vpc_pe_hook(void* self, void* fn, void* parms) {
+static void __attribute__((force_align_arg_pointer)) vpc_pe_hook(void* self, void* fn, void* parms, void* result) {
     static uint32_t hook_calls;
     static uintptr_t seen[120];
     static int nseen;
@@ -131,7 +133,7 @@ static void __attribute__((force_align_arg_pointer)) vpc_pe_hook(void* self, voi
         }
         if (hook_calls % 20000 == 0) bl1_log("PE total calls=%u postrender hits=%u\n", (unsigned)hook_calls, (unsigned)g_postrender_seen);
     }
-    g_orig_pe(self, fn, parms);
+    g_orig_pe(self, fn, parms, result);
     int is_pr = ((uintptr_t)fn == g_fn_postrender) || (fn && strcmp(bl2_object_name((uintptr_t)fn), "PostRender") == 0);
     if (!is_pr || !parms || !g_draw_cb) return;
     g_postrender_seen++;
@@ -144,6 +146,13 @@ static void __attribute__((force_align_arg_pointer)) vpc_pe_hook(void* self, voi
 int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_draw_cb = cb;
     if (g_hud_vtable) return 0;
+    {
+        FILE* sf = fopen("/data/GoldHEN/bl1_pe_slot.txt", "r");
+        char sl[32] = {0};
+        if (sf) { if (fgets(sl, sizeof(sl), sf)) g_pe_slot = atoi(sl); fclose(sf); }
+        if (!sf || g_pe_slot <= 0) { bl1_log("ui_install: ProcessEvent slot not known yet (run the probe first), not hooking\n"); return -5; }
+        bl1_log("ui_install: using ProcessEvent slot %d\n", g_pe_slot);
+    }
     uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
     if (!vpc) { bl1_log("ui_install: no WillowGameViewportClient instance\n"); return -2; }
     g_fn_postrender = bl2_find_function("WillowGameViewportClient", "PostRender");
@@ -161,42 +170,15 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -3;
     }
     void** vt = *(void***)vpc;
-    g_orig_pe = (ProcessEvent_t)vt[PE_SLOT];
-    patch_ptr((uint64_t)&vt[PE_SLOT], (uint64_t)&vpc_pe_hook);
     g_hud_vtable = vt;
+    /* PROBE MODE: no drawing yet. Count calls through every UObject virtual slot to find ProcessEvent. */
+    bl1_probe_install(vt, 0, patch_ptr);
     {
-        /* the engine keeps its own pointer to the real viewport: make sure we hooked that one's class too */
-        uintptr_t eng = bl2_find_instance("WillowGameEngine");
-        int32_t gvo = bl2_prop_offset("Engine", "GameViewport");
-        uintptr_t gv = (eng && gvo >= 0) ? *(uintptr_t*)(eng + gvo) : 0;
-        bl1_log("ui_install: engine=0x%lx GameViewport offset=%d value=0x%lx class=%s found_vpc=0x%lx\n", (unsigned long)eng, gvo, (unsigned long)gv,
-                gv ? bl2_object_name(*(uintptr_t*)(gv + 0x50)) : "(none)", (unsigned long)vpc);
-        if (gv && gv != vpc) {
-            void** vt2 = *(void***)gv;
-            bl1_log("ui_install: GameViewport vtable=0x%lx (hooked vtable=0x%lx) slot=0x%lx\n", (unsigned long)vt2, (unsigned long)vt, (unsigned long)vt2[PE_SLOT]);
-            if (vt2 != vt && (ProcessEvent_t)vt2[PE_SLOT] == g_orig_pe) patch_ptr((uint64_t)&vt2[PE_SLOT], (uint64_t)&vpc_pe_hook);
-        }
-    }
-    {
-        const char* hud_names[2] = {"WillowHUD", "HUD"};
-        uintptr_t hud = 0; const char* hud_owner = NULL;
-        for (int i = 0; i < 2 && !g_fn_hud_postrender; i++) {
-            uintptr_t f = bl2_find_function(hud_names[i], "PostRender");
-            if (f) { g_fn_hud_postrender = f; hud_owner = hud_names[i]; }
-        }
-        g_hud_canvas_off = bl2_prop_offset("HUD", "Canvas");
-        if (hud_owner) hud = bl2_find_instance(hud_owner);
-        if (!hud) hud = bl2_find_instance("WillowHUD");
-        bl1_log("ui_install: HUD route: PostRender fn=0x%lx (owner %s) Canvas offset=%d instance=0x%lx\n", (unsigned long)g_fn_hud_postrender,
-                hud_owner ? hud_owner : "none", g_hud_canvas_off, (unsigned long)hud);
-        if (g_fn_hud_postrender && g_hud_canvas_off >= 0 && hud) {
+        uintptr_t hud = bl2_find_instance("WillowHUD");
+        if (hud) {
             void** hvt = *(void***)hud;
-            if (hvt != vt) {
-                g_orig_pe_hud = (ProcessEvent_t)hvt[PE_SLOT];
-                patch_ptr((uint64_t)&hvt[PE_SLOT], (uint64_t)&hud_pe_hook);
-                bl1_log("ui_install: HUD vtable=0x%lx hooked, orig=0x%lx\n", (unsigned long)hvt, (unsigned long)g_orig_pe_hud);
-            }
-        }
+            if (hvt != vt) bl1_probe_install(hvt, 1, patch_ptr);
+        } else bl1_log("ui_install: no WillowHUD instance to probe\n");
     }
     bl1_log("ui_install ok: vpc=0x%lx vtable=0x%lx orig_pe=0x%lx hook=0x%lx canvas_param=%d font=0x%lx postrender_fn=0x%lx\n", (unsigned long)vpc, (unsigned long)vt, (unsigned long)g_orig_pe, (unsigned long)&vpc_pe_hook, g_canvas_param, (unsigned long)g_font, (unsigned long)g_fn_postrender);
     return 0;
