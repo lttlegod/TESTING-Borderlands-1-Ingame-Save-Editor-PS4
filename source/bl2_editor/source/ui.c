@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include "bl2.h"
 #include "ui.h"
 #include "style.h"
@@ -15,6 +16,14 @@
 #define CV_DEFAULT_TEX 0xC0
 
 typedef void (*ProcessEvent_t)(void* self, void* fn, void* parms);
+
+/* tiny file logger so problems can be diagnosed without a PC */
+void bl1_log(const char* fmt, ...) {
+    FILE* f = fopen("/data/GoldHEN/bl1_log.txt", "a");
+    if (!f) return;
+    va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
+    fclose(f);
+}
 
 static ProcessEvent_t g_orig_pe;
 static void** g_hud_vtable;
@@ -81,10 +90,13 @@ float ui_screen_h(void) { return *(float*)(g_cv + CV_CLIPY); }
 
 static int32_t g_canvas_param = 0;
 static void __attribute__((force_align_arg_pointer)) vpc_pe_hook(void* self, void* fn, void* parms) {
+    static uint32_t hook_calls;
+    if (++hook_calls == 1 || hook_calls % 200000 == 0) bl1_log("hook called %u times (postrender so far %u)\n", (unsigned)hook_calls, (unsigned)g_postrender_seen);
     g_orig_pe(self, fn, parms);
     if ((uintptr_t)fn != g_fn_postrender || !parms || !g_draw_cb) return;
     g_postrender_seen++;
     uintptr_t cv = *(uintptr_t*)((uintptr_t)parms + g_canvas_param);
+    if (g_postrender_seen == 1 || g_postrender_seen % 3600 == 0) bl1_log("PostRender hit #%u canvas=0x%lx\n", (unsigned)g_postrender_seen, (unsigned long)cv);
     if (!cv) return;
     g_cv = cv;
     uintptr_t old_font = *(uintptr_t*)(cv + CV_FONT);
@@ -98,10 +110,10 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_draw_cb = cb;
     if (g_hud_vtable) return 0;
     uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
-    if (!vpc) return -2;
+    if (!vpc) { bl1_log("ui_install: no WillowGameViewportClient instance\n"); return -2; }
     g_fn_postrender = bl2_find_function("WillowGameViewportClient", "PostRender");
     g_canvas_param  = bl2_param_offset(g_fn_postrender, "Canvas");
-    if (g_canvas_param < 0) return -4;
+    if (g_canvas_param < 0) { bl1_log("ui_install: PostRender has no Canvas parameter\n"); return -4; }
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
     g_fn_drawtext   = bl2_find_function("Canvas", "DrawText");
@@ -109,11 +121,15 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_fn_textsize   = bl2_find_function("Canvas", "TextSize");
     g_font          = bl2_find_object("Font", "Font_Willowbody_18pt");
     if (!g_font) g_font = bl2_find_object("Font", "MediumFont");
-    if (!g_fn_postrender || !g_fn_setpos || !g_fn_setcolor || !g_fn_drawtext || !g_fn_drawtile || !g_fn_textsize) return -3;
+    if (!g_fn_postrender || !g_fn_setpos || !g_fn_setcolor || !g_fn_drawtext || !g_fn_drawtile || !g_fn_textsize) {
+        bl1_log("ui_install: missing function postrender=%lx setpos=%lx setcolor=%lx drawtext=%lx drawtile=%lx textsize=%lx\n", (unsigned long)g_fn_postrender, (unsigned long)g_fn_setpos, (unsigned long)g_fn_setcolor, (unsigned long)g_fn_drawtext, (unsigned long)g_fn_drawtile, (unsigned long)g_fn_textsize);
+        return -3;
+    }
     void** vt = *(void***)vpc;
     g_orig_pe = (ProcessEvent_t)vt[PE_SLOT];
     patch_ptr((uint64_t)&vt[PE_SLOT], (uint64_t)&vpc_pe_hook);
     g_hud_vtable = vt;
+    bl1_log("ui_install ok: vpc=0x%lx vtable=0x%lx orig_pe=0x%lx hook=0x%lx canvas_param=%d font=0x%lx\n", (unsigned long)vpc, (unsigned long)vt, (unsigned long)g_orig_pe, (unsigned long)&vpc_pe_hook, g_canvas_param, (unsigned long)g_font);
     return 0;
 }
 
