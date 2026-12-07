@@ -89,21 +89,56 @@ float ui_screen_w(void) { return *(float*)(g_cv + CV_CLIPX); }
 float ui_screen_h(void) { return *(float*)(g_cv + CV_CLIPY); }
 
 static int32_t g_canvas_param = 0;
-static void __attribute__((force_align_arg_pointer)) vpc_pe_hook(void* self, void* fn, void* parms) {
-    static uint32_t hook_calls;
-    if (++hook_calls == 1 || hook_calls % 200000 == 0) bl1_log("hook called %u times (postrender so far %u)\n", (unsigned)hook_calls, (unsigned)g_postrender_seen);
-    g_orig_pe(self, fn, parms);
-    if ((uintptr_t)fn != g_fn_postrender || !parms || !g_draw_cb) return;
-    g_postrender_seen++;
-    uintptr_t cv = *(uintptr_t*)((uintptr_t)parms + g_canvas_param);
-    if (g_postrender_seen == 1 || g_postrender_seen % 3600 == 0) bl1_log("PostRender hit #%u canvas=0x%lx\n", (unsigned)g_postrender_seen, (unsigned long)cv);
-    if (!cv) return;
+
+static void draw_on_canvas(uintptr_t cv) {
+    static int busy;
+    if (busy || !cv || !g_draw_cb) return;
+    busy = 1;
     g_cv = cv;
     uintptr_t old_font = *(uintptr_t*)(cv + CV_FONT);
     uintptr_t font = style_font() ? style_font() : g_font;
     if (font) *(uintptr_t*)(cv + CV_FONT) = font;
     g_draw_cb();
     *(uintptr_t*)(cv + CV_FONT) = old_font;
+    busy = 0;
+}
+
+/* second route: the game's HUD object (its PostRender takes no parameter; the canvas is a member) */
+static ProcessEvent_t g_orig_pe_hud;
+static uintptr_t g_fn_hud_postrender;
+static int32_t g_hud_canvas_off = -1;
+static volatile uint32_t g_hud_hits;
+static void __attribute__((force_align_arg_pointer)) hud_pe_hook(void* self, void* fn, void* parms) {
+    g_orig_pe_hud(self, fn, parms);
+    if ((uintptr_t)fn != g_fn_hud_postrender || !g_draw_cb || g_hud_canvas_off < 0) return;
+    uintptr_t cv = *(uintptr_t*)((uintptr_t)self + g_hud_canvas_off);
+    g_hud_hits++;
+    if (g_hud_hits == 1 || g_hud_hits % 3600 == 0) bl1_log("HUD PostRender hit #%u canvas=0x%lx\n", (unsigned)g_hud_hits, (unsigned long)cv);
+    draw_on_canvas(cv);
+}
+
+static void __attribute__((force_align_arg_pointer)) vpc_pe_hook(void* self, void* fn, void* parms) {
+    static uint32_t hook_calls;
+    static uintptr_t seen[120];
+    static int nseen;
+    hook_calls++;
+    {
+        int found = 0;
+        for (int i = 0; i < nseen; i++) if (seen[i] == (uintptr_t)fn) { found = 1; break; }
+        if (!found && nseen < 120) {
+            seen[nseen++] = (uintptr_t)fn;
+            bl1_log("PE new function #%d: %s (0x%lx) on object 0x%lx, call #%u\n", nseen, bl2_object_name((uintptr_t)fn), (unsigned long)fn, (unsigned long)self, (unsigned)hook_calls);
+        }
+        if (hook_calls % 20000 == 0) bl1_log("PE total calls=%u postrender hits=%u\n", (unsigned)hook_calls, (unsigned)g_postrender_seen);
+    }
+    g_orig_pe(self, fn, parms);
+    int is_pr = ((uintptr_t)fn == g_fn_postrender) || (fn && strcmp(bl2_object_name((uintptr_t)fn), "PostRender") == 0);
+    if (!is_pr || !parms || !g_draw_cb) return;
+    g_postrender_seen++;
+    uintptr_t cv = *(uintptr_t*)((uintptr_t)parms + ((uintptr_t)fn == g_fn_postrender ? g_canvas_param : 0));
+    if (g_postrender_seen == 1 || g_postrender_seen % 3600 == 0) bl1_log("PostRender hit #%u canvas=0x%lx\n", (unsigned)g_postrender_seen, (unsigned long)cv);
+    if (!cv) return;
+    draw_on_canvas(cv);
 }
 
 int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
@@ -129,7 +164,41 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_orig_pe = (ProcessEvent_t)vt[PE_SLOT];
     patch_ptr((uint64_t)&vt[PE_SLOT], (uint64_t)&vpc_pe_hook);
     g_hud_vtable = vt;
-    bl1_log("ui_install ok: vpc=0x%lx vtable=0x%lx orig_pe=0x%lx hook=0x%lx canvas_param=%d font=0x%lx\n", (unsigned long)vpc, (unsigned long)vt, (unsigned long)g_orig_pe, (unsigned long)&vpc_pe_hook, g_canvas_param, (unsigned long)g_font);
+    {
+        /* the engine keeps its own pointer to the real viewport: make sure we hooked that one's class too */
+        uintptr_t eng = bl2_find_instance("WillowGameEngine");
+        int32_t gvo = bl2_prop_offset("Engine", "GameViewport");
+        uintptr_t gv = (eng && gvo >= 0) ? *(uintptr_t*)(eng + gvo) : 0;
+        bl1_log("ui_install: engine=0x%lx GameViewport offset=%d value=0x%lx class=%s found_vpc=0x%lx\n", (unsigned long)eng, gvo, (unsigned long)gv,
+                gv ? bl2_object_name(*(uintptr_t*)(gv + 0x50)) : "(none)", (unsigned long)vpc);
+        if (gv && gv != vpc) {
+            void** vt2 = *(void***)gv;
+            bl1_log("ui_install: GameViewport vtable=0x%lx (hooked vtable=0x%lx) slot=0x%lx\n", (unsigned long)vt2, (unsigned long)vt, (unsigned long)vt2[PE_SLOT]);
+            if (vt2 != vt && (ProcessEvent_t)vt2[PE_SLOT] == g_orig_pe) patch_ptr((uint64_t)&vt2[PE_SLOT], (uint64_t)&vpc_pe_hook);
+        }
+    }
+    {
+        const char* hud_names[2] = {"WillowHUD", "HUD"};
+        uintptr_t hud = 0; const char* hud_owner = NULL;
+        for (int i = 0; i < 2 && !g_fn_hud_postrender; i++) {
+            uintptr_t f = bl2_find_function(hud_names[i], "PostRender");
+            if (f) { g_fn_hud_postrender = f; hud_owner = hud_names[i]; }
+        }
+        g_hud_canvas_off = bl2_prop_offset("HUD", "Canvas");
+        if (hud_owner) hud = bl2_find_instance(hud_owner);
+        if (!hud) hud = bl2_find_instance("WillowHUD");
+        bl1_log("ui_install: HUD route: PostRender fn=0x%lx (owner %s) Canvas offset=%d instance=0x%lx\n", (unsigned long)g_fn_hud_postrender,
+                hud_owner ? hud_owner : "none", g_hud_canvas_off, (unsigned long)hud);
+        if (g_fn_hud_postrender && g_hud_canvas_off >= 0 && hud) {
+            void** hvt = *(void***)hud;
+            if (hvt != vt) {
+                g_orig_pe_hud = (ProcessEvent_t)hvt[PE_SLOT];
+                patch_ptr((uint64_t)&hvt[PE_SLOT], (uint64_t)&hud_pe_hook);
+                bl1_log("ui_install: HUD vtable=0x%lx hooked, orig=0x%lx\n", (unsigned long)hvt, (unsigned long)g_orig_pe_hud);
+            }
+        }
+    }
+    bl1_log("ui_install ok: vpc=0x%lx vtable=0x%lx orig_pe=0x%lx hook=0x%lx canvas_param=%d font=0x%lx postrender_fn=0x%lx\n", (unsigned long)vpc, (unsigned long)vt, (unsigned long)g_orig_pe, (unsigned long)&vpc_pe_hook, g_canvas_param, (unsigned long)g_font, (unsigned long)g_fn_postrender);
     return 0;
 }
 
