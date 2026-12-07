@@ -9,6 +9,7 @@
 #include "ui.h"
 #include "crypt.h"
 #include "style.h"
+void bl1_log(const char* fmt, ...);
 #ifdef PERSONAL
 #include "randomizer.h"
 #endif
@@ -336,6 +337,8 @@ static void draw_row(float x, float y, float w, float rowh, float s, bool sel, c
 }
 
 static void draw_menu(void) {
+    static unsigned dm_calls;
+    if (dm_calls++ % 1800 == 0) bl1_log("draw_menu called %u times, open=%d\n", dm_calls, (int)g_open);
     do_pending();
         bl2_cheats_tick(g_cheats);
         bl2_backpack_keep();
@@ -353,6 +356,7 @@ static void draw_menu(void) {
     style_tick();
 
     float sw = ui_screen_w(), sh = ui_screen_h();
+    { static int once; if (once++ < 3) bl1_log("draw: screen %.0f x %.0f\n", sw, sh); }
     if (sw < 100 || sh < 100) return;
     float s = sh / 720.0f;
     float w = (N_TABS > 6 ? 800 : 720) * s, row = 44 * s, head = 60 * s, tabs = 40 * s, foot = 74 * s, body = row * 8;
@@ -508,6 +512,7 @@ static void open_menu(void) {
         int r = bl2_init();
         if (r == 0) r = ui_install(draw_menu, patch_ptr) == 0 ? 0 : -10;
         g_diag.ui_install_result = r;
+        bl1_log("open_menu: first open, bl2_init/ui_install result=%d\n", r);
         if (r != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: load into gameplay first"); return; }
         g_ui_ready = true;
     } else if (bl2_init() != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: load into gameplay first"); return; }
@@ -527,18 +532,29 @@ static void handle_buttons(int32_t api, int32_t handle, const ScePadData* d) {
     uint32_t b = d->buttons;
     g_diag.reads[api]++; g_diag.last_buttons[api] = b; g_diag.last_handle[api] = handle;
     hint_when_in_game();
+    if ((g_diag.reads[0] + g_diag.reads[1] + g_diag.reads[2]) % 300 == 1)
+        bl1_log("pad: reads=%u/%u/%u buttons=%x/%x/%x ignored=%u owner_api=%d owner_handle=%d toggles=%u open=%d ui_ready=%d\n",
+                g_diag.reads[0], g_diag.reads[1], g_diag.reads[2], g_diag.last_buttons[0], g_diag.last_buttons[1], g_diag.last_buttons[2],
+                g_diag.ignored, g_diag.owner_api, g_diag.owner_handle, g_diag.toggles, (int)g_open, (int)g_ui_ready);
     if (!d->connected || (b & SCE_PAD_BUTTON_INTERCEPTED) || __builtin_popcount(b & 0xFFFF) > 6) { g_diag.ignored++; return; }
-    if (g_owner.handle == -1 && b) { g_owner.api = api; g_owner.handle = handle; g_owner.prev = b; }
-    if (api != g_owner.api || handle != g_owner.handle) return;
+    if (g_owner.handle == -1 && b) { g_owner.api = api; g_owner.handle = handle; g_owner.prev = b; bl1_log("pad owner set: api=%d handle=%d buttons=%x\n", api, handle, b); }
+    if (api != g_owner.api || handle != g_owner.handle) {
+        static int other_combo_logs;
+        if ((b & SCE_PAD_BUTTON_L3) && (b & SCE_PAD_BUTTON_R3) && other_combo_logs++ < 10)
+            bl1_log("L3+R3 seen on a different pad stream: api=%d handle=%d (owner is api=%d handle=%d)\n", api, handle, g_owner.api, g_owner.handle);
+        return;
+    }
     g_diag.owner_api = api; g_diag.owner_handle = handle;
 
     uint32_t pressed = b & ~g_owner.prev; g_owner.prev = b;
     bool combo = (b & SCE_PAD_BUTTON_L3) && (b & SCE_PAD_BUTTON_R3);
     g_owner.hold = combo ? g_owner.hold + 1 : 0;
+    if (combo && g_owner.hold == 1) bl1_log("L3+R3 pressed on owner stream\n");
     if (!(b & (SCE_PAD_BUTTON_L3 | SCE_PAD_BUTTON_R3))) g_latched = false;
     if (combo) {
         if (g_owner.hold >= HOLD_READS && !g_latched) {
             g_latched = true; g_diag.toggles++;
+            bl1_log("combo held long enough: toggling menu (was open=%d)\n", (int)g_open);
             if (g_open) g_open = false; else open_menu();
         }
         return;
@@ -624,6 +640,8 @@ s32 attr_public attr_entry plugin_load(s32 argc, const char* argv[]) {
     memset(&info, 0, sizeof(info));
     if (sys_sdk_proc_info(&info) != 0) return 0;
     {
+        FILE* lf = fopen("/data/GoldHEN/bl1_log.txt", "w"); if (lf) fclose(lf);
+        bl1_log("plugin_load: base=0x%lx name=%s\n", (unsigned long)info.base_address, info.name);
         extern void bl1_scan_start(uint64_t base);
         bl1_scan_start(info.base_address);   /* one-time layout dump */
     }
