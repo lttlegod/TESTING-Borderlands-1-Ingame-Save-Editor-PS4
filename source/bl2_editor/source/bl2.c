@@ -738,7 +738,7 @@ int bl2_prof_set(int which, int64_t v) {
 }
 
 #define POOL_MAX     0x80
-#define POOLREF_DATA -1   /* unknown for BL1 until the struct dump is read */
+#define POOLREF_DATA 0x10
 #define WPP_VTABLE   0x22B6800
 #define SPEED_SLOT   0xD00
 #define SPEED_FN     0x10D2030
