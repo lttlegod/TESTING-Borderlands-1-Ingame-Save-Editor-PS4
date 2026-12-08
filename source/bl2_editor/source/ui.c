@@ -99,18 +99,16 @@ static void draw_on_canvas(uintptr_t cv) {
     busy = 0;
 }
 
-static void __attribute__((force_align_arg_pointer)) gfx_tick_hook(void* self, float delta, void* result) {
+static void __attribute__((force_align_arg_pointer)) vpc_tick_hook(void* self, float delta, void* result) {
+    /* Call the original Viewport Tick */
     g_orig_tick(self, delta, result);
     
+    /* Draw our menu */
     if (g_draw_cb) {
-        /* Find the Viewport Canvas to draw on */
-        uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
-        if (vpc) {
-            int32_t cv_off = bl2_prop_offset("WillowGameViewportClient", "Canvas");
-            if (cv_off >= 0) {
-                uintptr_t cv = *(uintptr_t*)(vpc + cv_off);
-                if (cv) draw_on_canvas(cv);
-            }
+        int32_t cv_off = bl2_prop_offset("WillowGameViewportClient", "Canvas");
+        if (cv_off >= 0) {
+            uintptr_t cv = *(uintptr_t*)((uintptr_t)self + cv_off);
+            if (cv) draw_on_canvas(cv);
         }
     }
 }
@@ -119,7 +117,7 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     if (g_hooked) return 0;
     g_draw_cb = cb;
     
-    bl1_log("ui_install: starting Manual Signature Scan\n");
+    bl1_log("ui_install: starting Viewport Tick Hook\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -133,24 +131,21 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -3;
     }
     
-    /* Search for the GFxMoviePlayer class */
-    uintptr_t gfx_movie = bl2_find_instance("GFxMoviePlayer");
-    if (!gfx_movie) gfx_movie = bl2_find_instance("WillowGFxMovie");
-    if (!gfx_movie) gfx_movie = bl2_find_instance("StatusMenuGFxMovie");
-    
-    if (!gfx_movie) {
-        bl1_log("ui_install: FAILED to find GFx movie instance! Did you open the inventory?\n");
+    /* Find the Viewport */
+    uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
+    if (!vpc) {
+        bl1_log("ui_install: FAILED to find WillowGameViewportClient!\n");
         return -4;
     }
     
-    void** vt = *(void***)gfx_movie;
+    void** vt = *(void***)vpc;
     
-    /* In UE3, slot 2 is almost always Tick or Render */
+    /* Hook slot 2 (Tick) of the Viewport VTable */
     g_orig_tick = (Tick_t)vt[2];
-    patch_ptr((uint64_t)&vt[2], (uint64_t)&gfx_tick_hook);
+    patch_ptr((uint64_t)&vt[2], (uint64_t)&vpc_tick_hook);
     
     g_hooked = 1;
-    bl1_log("ui_install ok: Hooked GFx slot 2 (Addr 0x%lx)\n", (unsigned long)g_orig_tick);
+    bl1_log("ui_install ok: Hooked Viewport Tick at slot 2 (Addr 0x%lx)\n", (unsigned long)g_orig_tick);
     return 0;
 }
 
