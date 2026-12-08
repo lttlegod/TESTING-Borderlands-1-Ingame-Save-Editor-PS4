@@ -13,6 +13,7 @@ static int g_pe_slot = 60;   /* Hardcoded from probe log */
 #define CV_CLIPX       0x70
 #define CV_CLIPY       0x74
 #define CV_DEFAULT_TEX 0xC0
+#define VPC_CANVAS_OFFSET 0x270  /* The exact offset for the Canvas inside WillowGameViewportClient */
 
 typedef void (*ProcessEvent_t)(void* self, void* fn, void* parms, void* result);
 
@@ -28,7 +29,7 @@ static void** g_hooked_vtable;
 static uintptr_t g_fn_setpos, g_fn_setcolor, g_fn_drawtext, g_fn_drawtile, g_fn_textsize;
 static uintptr_t g_font;
 static UiDraw g_draw_cb;
-static int32_t g_canvas_param = 0;
+static uintptr_t g_vpc_instance = 0; /* Store the viewport instance */
 
 typedef struct { uint16_t* data; int32_t count, max; } FString;
 static uint16_t g_wbuf[256];
@@ -101,12 +102,17 @@ static void draw_on_canvas(uintptr_t cv) {
 static void __attribute__((force_align_arg_pointer)) gfx_pe_hook(void* self, void* fn, void* parms, void* result) {
     g_orig_pe(self, fn, parms, result);
     
-    /* Check if this is a PostRender call */
+    /* We are hooking the Viewport's ProcessEvent. We need to see if the function being called is PostRender */
     if (fn && strcmp(bl2_object_name((uintptr_t)fn), "PostRender") != 0) return;
-    if (!parms || !g_draw_cb) return;
+    if (!g_draw_cb) return;
     
-    /* Try to grab the Canvas from the parameters */
-    uintptr_t cv = *(uintptr_t*)((uintptr_t)parms + g_canvas_param);
+    /* 
+     * We do NOT read from 'parms' because PostRender() in BL1 takes no arguments!
+     * Instead, we read the Canvas pointer directly from the Viewport instance (self) 
+     * using the hardcoded offset 0x270.
+     */
+    uintptr_t cv = *(uintptr_t*)((uintptr_t)self + VPC_CANVAS_OFFSET);
+    
     if (cv) {
         draw_on_canvas(cv);
     }
@@ -116,7 +122,7 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_draw_cb = cb;
     if (g_hooked_vtable) return 0;
     
-    bl1_log("ui_install: starting SF Hook\n");
+    bl1_log("ui_install: starting VPC Offset Hook\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -130,44 +136,20 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -3;
     }
     
-    /* FIND THE SCALEFORM MOVIE INSTANCE */
-    uintptr_t gfx_movie = bl2_find_instance("StatusMenuGFxMovie");
-    if (!gfx_movie) gfx_movie = bl2_find_instance("WillowGFxMovie");
-    if (!gfx_movie) gfx_movie = bl2_find_instance("GFxMoviePlayer");
-    
-    if (gfx_movie) {
-        uintptr_t fn_pr = bl2_find_function("StatusMenuGFxMovie", "PostRender");
-        if (!fn_pr) fn_pr = bl2_find_function("GFxMoviePlayer", "PostRender");
-        
-        if (fn_pr) {
-            g_canvas_param = bl2_param_offset(fn_pr, "Canvas");
-            if (g_canvas_param < 0) g_canvas_param = 0;
-            
-            void** gfx_vt = *(void***)gfx_movie;
-            g_orig_pe = (ProcessEvent_t)gfx_vt[g_pe_slot];
-            g_hooked_vtable = gfx_vt;
-            patch_ptr((uint64_t)&gfx_vt[g_pe_slot], (uint64_t)&gfx_pe_hook);
-            bl1_log("ui_install ok: Hooked GFx Movie at 0x%lx, PostRender at 0x%lx (param %d)\n", (unsigned long)gfx_movie, (unsigned long)fn_pr, g_canvas_param);
-            return 0;
-        }
+    /* Find the Viewport */
+    g_vpc_instance = bl2_find_instance("WillowGameViewportClient");
+    if (!g_vpc_instance) {
+        bl1_log("ui_install: FAILED to find WillowGameViewportClient\n");
+        return -2;
     }
     
-    bl1_log("ui_install: FAILED to find StatusMenuGFxMovie. Falling back to Viewport.\n");
+    void** vt = *(void***)g_vpc_instance;
+    g_orig_pe = (ProcessEvent_t)vt[g_pe_slot];
+    g_hooked_vtable = vt;
+    patch_ptr((uint64_t)&vt[g_pe_slot], (uint64_t)&gfx_pe_hook);
     
-    /* FALLBACK: Use Viewport again */
-    uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
-    if (vpc) {
-        uintptr_t fn_pr = bl2_find_function("WillowGameViewportClient", "PostRender");
-        g_canvas_param = bl2_param_offset(fn_pr, "Canvas");
-        void** vt = *(void***)vpc;
-        g_orig_pe = (ProcessEvent_t)vt[g_pe_slot];
-        g_hooked_vtable = vt;
-        patch_ptr((uint64_t)&vt[g_pe_slot], (uint64_t)&gfx_pe_hook);
-        bl1_log("ui_install ok: Fallback Viewport Hooked at 0x%lx\n", (unsigned long)vpc);
-        return 0;
-    }
-    
-    return -5;
+    bl1_log("ui_install ok: Hooked VPC at 0x%lx using internal Canvas offset 0x%x\n", (unsigned long)g_vpc_instance, VPC_CANVAS_OFFSET);
+    return 0;
 }
 
 void ui_uninstall(void (*restore)(void)) { if (g_hooked_vtable && restore) restore(); g_hooked_vtable = NULL; }
