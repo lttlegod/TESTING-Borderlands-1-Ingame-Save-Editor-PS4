@@ -435,13 +435,19 @@ static int set_i32(uintptr_t obj, int32_t off, int64_t v) {
 }
 /* Borderlands 1 has one currency (cash): CurrencyOnHand, followed by LastKnownCurrencyOnHand */
 static int get_currency(int idx, int64_t* out) {
-    if (idx != CUR_CREDITS || !g_pri || g_off_currency < 0) return -1;
-    *out = *(int32_t*)(g_pri + g_off_currency); return 0;
+    uintptr_t pri = bl2_find_instance("WillowPlayerReplicationInfo");
+    if (!pri) return -1;
+    int32_t off = bl2_prop_offset("WillowPlayerReplicationInfo", "CurrencyOnHand");
+    if (off < 0) return -2;
+    *out = *(int32_t*)(pri + off);
+    return 0;
 }
 static int set_currency(int idx, int64_t v) {
-    if (idx != CUR_CREDITS || !g_pri || g_off_currency < 0) return -1;
-    *(int32_t*)(g_pri + g_off_currency) = (int32_t)v;
-    *(int32_t*)(g_pri + g_off_currency + 4) = (int32_t)v;
+    uintptr_t pri = bl2_find_instance("WillowPlayerReplicationInfo");
+    if (!pri) return -1;
+    int32_t off = bl2_prop_offset("WillowPlayerReplicationInfo", "CurrencyOnHand");
+    if (off < 0) return -2;
+    *(int32_t*)(pri + off) = (int32_t)v;
     return 0;
 }
 
