@@ -26,7 +26,6 @@ void bl1_log(const char* fmt, ...) {
 
 static ProcessEvent_t g_orig_pe;
 static DrawText_t g_orig_drawtext;
-static void** g_hooked_vtable;
 static uintptr_t g_fn_setpos, g_fn_setcolor, g_fn_drawtext, g_fn_drawtile, g_fn_textsize;
 static uintptr_t g_font;
 static UiDraw g_draw_cb;
@@ -100,10 +99,7 @@ static void draw_on_canvas(uintptr_t cv) {
 }
 
 static void __attribute__((force_align_arg_pointer)) drawtext_hook(void* self, void* parms, void* result) {
-    /* Draw the game's text first */
     g_orig_drawtext(self, parms, result);
-    
-    /* Then draw our menu */
     if (g_draw_cb) {
         draw_on_canvas((uintptr_t)self);
     }
@@ -111,9 +107,8 @@ static void __attribute__((force_align_arg_pointer)) drawtext_hook(void* self, v
 
 int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_draw_cb = cb;
-    if (g_hooked_vtable) return 0;
     
-    bl1_log("ui_install: starting Direct DrawText Hook\n");
+    bl1_log("ui_install: starting Direct Jump Hook\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -127,36 +122,14 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -3;
     }
     
-    /* Find a Canvas instance directly, bypassing the Viewport dependency */
-    uintptr_t cv = bl2_find_instance("Canvas");
-    if (!cv) {
-        bl1_log("ui_install: FAILED to find a Canvas instance in memory!\n");
-        return -5;
-    }
+    /* We use the patch_ptr to overwrite the first few bytes of DrawText with a jump to our hook */
+    g_orig_drawtext = (DrawText_t)g_fn_drawtext;
     
-    /* We hook the vtable of the Canvas object itself */
-    void** cv_vt = *(void***)cv;
+    /* The patch_ptr function in main.c installs a 12-byte absolute jump */
+    patch_ptr(g_fn_drawtext, (uint64_t)&drawtext_hook);
     
-    /* Find the index of DrawText in the vtable */
-    int drawtext_slot = -1;
-    for (int i = 0; i < 200; i++) {
-        if ((uintptr_t)cv_vt[i] == g_fn_drawtext) {
-            drawtext_slot = i;
-            break;
-        }
-    }
-    
-    if (drawtext_slot == -1) {
-        bl1_log("ui_install: Could not find DrawText in Canvas vtable\n");
-        return -6;
-    }
-    
-    g_orig_drawtext = (DrawText_t)cv_vt[drawtext_slot];
-    g_hooked_vtable = cv_vt;
-    patch_ptr((uint64_t)&cv_vt[drawtext_slot], (uint64_t)&drawtext_hook);
-    
-    bl1_log("ui_install ok: Hooked Canvas->DrawText at slot %d! (Canvas 0x%lx, func 0x%lx)\n", drawtext_slot, (unsigned long)cv, (unsigned long)g_fn_drawtext);
+    bl1_log("ui_install ok: Patched DrawText directly at 0x%lx\n", (unsigned long)g_fn_drawtext);
     return 0;
 }
 
-void ui_uninstall(void (*restore)(void)) { if (g_hooked_vtable && restore) restore(); g_hooked_vtable = NULL; }
+void ui_uninstall(void (*restore)(void)) { }
