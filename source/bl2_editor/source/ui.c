@@ -107,6 +107,7 @@ static ProcessEvent_t g_orig_pe_hud;
 static uintptr_t g_fn_hud_postrender;
 static int32_t g_hud_canvas_off = -1;
 static volatile uint32_t g_hud_hits;
+
 static void __attribute__((force_align_arg_pointer)) hud_pe_hook(void* self, void* fn, void* parms, void* result) {
     g_orig_pe_hud(self, fn, parms, result);
     if ((uintptr_t)fn != g_fn_hud_postrender || !g_draw_cb || g_hud_canvas_off < 0) return;
@@ -117,8 +118,14 @@ static void __attribute__((force_align_arg_pointer)) hud_pe_hook(void* self, voi
 }
 
 static void __attribute__((force_align_arg_pointer)) vpc_pe_hook(void* self, void* fn, void* parms, void* result) {
-    /* Bypassed: we are relying entirely on the HUD hook now */
     g_orig_pe(self, fn, parms, result);
+    int is_pr = ((uintptr_t)fn == g_fn_postrender) || (fn && strcmp(bl2_object_name((uintptr_t)fn), "PostRender") == 0);
+    if (!is_pr || !parms || !g_draw_cb) return;
+    g_postrender_seen++;
+    uintptr_t cv = *(uintptr_t*)((uintptr_t)parms + ((uintptr_t)fn == g_fn_postrender ? g_canvas_param : 0));
+    if (g_postrender_seen == 1 || g_postrender_seen % 3600 == 0) bl1_log("VPC PostRender hit #%u canvas=0x%lx\n", (unsigned)g_postrender_seen, (unsigned long)cv);
+    if (!cv) return;
+    draw_on_canvas(cv);
 }
 
 int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
@@ -150,7 +157,19 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     void** vt = *(void***)vpc;
     g_hud_vtable = vt;
     
-    /* We are NOT patching the viewport vtable here anymore. */
+    /* PATCH THE VIEWPORT AGAIN, BUT PROPERLY */
+    g_orig_pe = (ProcessEvent_t)vt[g_pe_slot];
+    patch_ptr((uint64_t)&vt[g_pe_slot], (uint64_t)&vpc_pe_hook);
+    
+    {
+        uintptr_t eng = bl2_find_instance("WillowGameEngine");
+        int32_t gvo = bl2_prop_offset("Engine", "GameViewport");
+        uintptr_t gv = (eng && gvo >= 0) ? *(uintptr_t*)(eng + gvo) : 0;
+        if (gv && gv != vpc) {
+            void** vt2 = *(void***)gv;
+            if (vt2 != vt && (ProcessEvent_t)vt2[g_pe_slot] == g_orig_pe) patch_ptr((uint64_t)&vt2[g_pe_slot], (uint64_t)&vpc_pe_hook);
+        }
+    }
     
     {
         const char* hud_names[2] = {"WillowHUD", "HUD"};
