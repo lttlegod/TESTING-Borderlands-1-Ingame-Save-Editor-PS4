@@ -509,13 +509,13 @@ static struct {
 
 static void open_menu(void) {
     if (!g_ui_ready) {
-        int r = bl2_init();
-        if (r == 0) r = ui_install(draw_menu, patch_ptr) == 0 ? 0 : -10;
+        /* BYPASS BL2 INIT: We are testing the UI hook without Borderlands 2 memory! */
+        int r = ui_install(draw_menu, patch_ptr) == 0 ? 0 : -10;
         g_diag.ui_install_result = r;
-        bl1_log("open_menu: first open, bl2_init/ui_install result=%d\n", r);
-        if (r != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: load into gameplay first"); return; }
+        bl1_log("open_menu: first open, ui_install result=%d\n", r);
+        if (r != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: UI install failed"); return; }
         g_ui_ready = true;
-    } else if (bl2_init() != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: load into gameplay first"); return; }
+    }
     g_pending_load = 1;
     g_open = true;
     style_request_fonts();
