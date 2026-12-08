@@ -146,12 +146,13 @@ static void __attribute__((force_align_arg_pointer)) vpc_pe_hook(void* self, voi
 int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_draw_cb = cb;
     if (g_hud_vtable) return 0;
+    int slot_known = 0;
     {
         FILE* sf = fopen("/data/GoldHEN/bl1_pe_slot.txt", "r");
         char sl[32] = {0};
         if (sf) { if (fgets(sl, sizeof(sl), sf)) g_pe_slot = atoi(sl); fclose(sf); }
-        if (!sf || g_pe_slot <= 0) { bl1_log("ui_install: ProcessEvent slot not known yet (run the probe first), not hooking\n"); return -5; }
-        bl1_log("ui_install: using ProcessEvent slot %d\n", g_pe_slot);
+        slot_known = (sf && g_pe_slot > 0);
+        bl1_log(slot_known ? "ui_install: using ProcessEvent slot %d\n" : "ui_install: ProcessEvent slot unknown, starting the probe\n", g_pe_slot);
     }
     uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
     if (!vpc) { bl1_log("ui_install: no WillowGameViewportClient instance\n"); return -2; }
@@ -171,14 +172,45 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     }
     void** vt = *(void***)vpc;
     g_hud_vtable = vt;
-    /* PROBE MODE: no drawing yet. Count calls through every UObject virtual slot to find ProcessEvent. */
-    bl1_probe_install(vt, 0, patch_ptr);
-    {
+    if (!slot_known) {
+        /* PROBE MODE: count calls through every UObject virtual slot to find ProcessEvent (no drawing yet) */
+        bl1_probe_install(vt, 0, patch_ptr);
         uintptr_t hud = bl2_find_instance("WillowHUD");
-        if (hud) {
+        if (hud) { void** hvt = *(void***)hud; if (hvt != vt) bl1_probe_install(hvt, 1, patch_ptr); }
+        bl1_log("ui_install: probe running - wait for the 'found the game event slot' message, then restart the game\n");
+        return 0;
+    }
+    g_orig_pe = (ProcessEvent_t)vt[g_pe_slot];
+    patch_ptr((uint64_t)&vt[g_pe_slot], (uint64_t)&vpc_pe_hook);
+    {
+        /* the engine keeps its own pointer to the real viewport: make sure that object's class is hooked too */
+        uintptr_t eng = bl2_find_instance("WillowGameEngine");
+        int32_t gvo = bl2_prop_offset("Engine", "GameViewport");
+        uintptr_t gv = (eng && gvo >= 0) ? *(uintptr_t*)(eng + gvo) : 0;
+        if (gv && gv != vpc) {
+            void** vt2 = *(void***)gv;
+            if (vt2 != vt && (ProcessEvent_t)vt2[g_pe_slot] == g_orig_pe) patch_ptr((uint64_t)&vt2[g_pe_slot], (uint64_t)&vpc_pe_hook);
+        }
+    }
+    {
+        const char* hud_names[2] = {"WillowHUD", "HUD"};
+        uintptr_t hud = 0; const char* hud_owner = NULL;
+        for (int i = 0; i < 2 && !g_fn_hud_postrender; i++) {
+            uintptr_t f = bl2_find_function(hud_names[i], "PostRender");
+            if (f) { g_fn_hud_postrender = f; hud_owner = hud_names[i]; }
+        }
+        g_hud_canvas_off = bl2_prop_offset("HUD", "Canvas");
+        if (hud_owner) hud = bl2_find_instance(hud_owner);
+        if (!hud) hud = bl2_find_instance("WillowHUD");
+        bl1_log("ui_install: HUD route: PostRender fn=0x%lx (owner %s) Canvas offset=%d instance=0x%lx\n", (unsigned long)g_fn_hud_postrender,
+                hud_owner ? hud_owner : "none", g_hud_canvas_off, (unsigned long)hud);
+        if (g_fn_hud_postrender && g_hud_canvas_off >= 0 && hud) {
             void** hvt = *(void***)hud;
-            if (hvt != vt) bl1_probe_install(hvt, 1, patch_ptr);
-        } else bl1_log("ui_install: no WillowHUD instance to probe\n");
+            if (hvt != vt) {
+                g_orig_pe_hud = (ProcessEvent_t)hvt[g_pe_slot];
+                patch_ptr((uint64_t)&hvt[g_pe_slot], (uint64_t)&hud_pe_hook);
+            }
+        }
     }
     bl1_log("ui_install ok: vpc=0x%lx vtable=0x%lx orig_pe=0x%lx hook=0x%lx canvas_param=%d font=0x%lx postrender_fn=0x%lx\n", (unsigned long)vpc, (unsigned long)vt, (unsigned long)g_orig_pe, (unsigned long)&vpc_pe_hook, g_canvas_param, (unsigned long)g_font, (unsigned long)g_fn_postrender);
     return 0;
