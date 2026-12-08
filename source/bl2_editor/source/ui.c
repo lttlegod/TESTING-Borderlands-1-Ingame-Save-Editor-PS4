@@ -99,16 +99,20 @@ static void draw_on_canvas(uintptr_t cv) {
     busy = 0;
 }
 
-static void __attribute__((force_align_arg_pointer)) vpc_tick_hook(void* self, float delta, void* result) {
-    /* Call the original Viewport Tick */
+static void __attribute__((force_align_arg_pointer)) ui_manager_tick_hook(void* self, float delta, void* result) {
+    /* Call the original UI Manager Tick */
     g_orig_tick(self, delta, result);
     
     /* Draw our menu */
     if (g_draw_cb) {
-        int32_t cv_off = bl2_prop_offset("WillowGameViewportClient", "Canvas");
-        if (cv_off >= 0) {
-            uintptr_t cv = *(uintptr_t*)((uintptr_t)self + cv_off);
-            if (cv) draw_on_canvas(cv);
+        /* The UI Manager has its own Canvas, but to be safe we use the Viewport Canvas */
+        uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
+        if (vpc) {
+            int32_t cv_off = bl2_prop_offset("WillowGameViewportClient", "Canvas");
+            if (cv_off >= 0) {
+                uintptr_t cv = *(uintptr_t*)(vpc + cv_off);
+                if (cv) draw_on_canvas(cv);
+            }
         }
     }
 }
@@ -117,7 +121,7 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     if (g_hooked) return 0;
     g_draw_cb = cb;
     
-    bl1_log("ui_install: starting Viewport Tick Hook\n");
+    bl1_log("ui_install: starting UIManager Tick Hook\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -131,21 +135,21 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -3;
     }
     
-    /* Find the Viewport */
-    uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
-    if (!vpc) {
-        bl1_log("ui_install: FAILED to find WillowGameViewportClient!\n");
+    /* Find the UI Manager using the exact string you found! */
+    uintptr_t ui_manager = bl2_find_instance("WillowGFxUIManager");
+    if (!ui_manager) {
+        bl1_log("ui_install: FAILED to find WillowGFxUIManager!\n");
         return -4;
     }
     
-    void** vt = *(void***)vpc;
+    void** vt = *(void***)ui_manager;
     
-    /* Hook slot 2 (Tick) of the Viewport VTable */
+    /* Hook slot 2 (Tick) */
     g_orig_tick = (Tick_t)vt[2];
-    patch_ptr((uint64_t)&vt[2], (uint64_t)&vpc_tick_hook);
+    patch_ptr((uint64_t)&vt[2], (uint64_t)&ui_manager_tick_hook);
     
     g_hooked = 1;
-    bl1_log("ui_install ok: Hooked Viewport Tick at slot 2 (Addr 0x%lx)\n", (unsigned long)g_orig_tick);
+    bl1_log("ui_install ok: Hooked WillowGFxUIManager Tick at slot 2 (Addr 0x%lx)\n", (unsigned long)g_orig_tick);
     return 0;
 }
 
