@@ -24,10 +24,11 @@ void bl1_log(const char* fmt, ...) {
 }
 
 static ProcessEvent_t g_orig_pe;
-static void** g_hud_vtable;
-static uintptr_t g_fn_postrender, g_fn_setpos, g_fn_setcolor, g_fn_drawtext, g_fn_drawtile, g_fn_textsize;
+static void** g_hooked_vtable;
+static uintptr_t g_fn_setpos, g_fn_setcolor, g_fn_drawtext, g_fn_drawtile, g_fn_textsize;
 static uintptr_t g_font;
 static UiDraw g_draw_cb;
+static int32_t g_canvas_param = 0;
 
 typedef struct { uint16_t* data; int32_t count, max; } FString;
 static uint16_t g_wbuf[256];
@@ -81,8 +82,8 @@ float ui_text_width(const char* s, float scale) {
     pe(g_cv, g_fn_textsize, &p);
     return p.xl * scale * style_scale();
 }
-float ui_screen_w(void) { return 1920.0f; }
-float ui_screen_h(void) { return 1080.0f; }
+float ui_screen_w(void) { return *(float*)(g_cv + CV_CLIPX); }
+float ui_screen_h(void) { return *(float*)(g_cv + CV_CLIPY); }
 
 static void draw_on_canvas(uintptr_t cv) {
     static int busy;
@@ -97,29 +98,25 @@ static void draw_on_canvas(uintptr_t cv) {
     busy = 0;
 }
 
-static uintptr_t g_fn_gfx_postrender;
 static void __attribute__((force_align_arg_pointer)) gfx_pe_hook(void* self, void* fn, void* parms, void* result) {
     g_orig_pe(self, fn, parms, result);
     
-    /* We are hooking the GFxMoviePlayer's PostRender. */
-    if ((uintptr_t)fn != g_fn_gfx_postrender || !g_draw_cb) return;
+    /* Check if this is a PostRender call */
+    if (fn && strcmp(bl2_object_name((uintptr_t)fn), "PostRender") != 0) return;
+    if (!parms || !g_draw_cb) return;
     
-    /* For GFx, the canvas is usually passed as a parameter, or we can grab it from the Viewport */
-    uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
-    if (vpc) {
-        int32_t canvas_off = bl2_prop_offset("WillowGameViewportClient", "Canvas");
-        if (canvas_off >= 0) {
-            uintptr_t cv = *(uintptr_t*)(vpc + canvas_off);
-            if (cv) draw_on_canvas(cv);
-        }
+    /* Try to grab the Canvas from the parameters */
+    uintptr_t cv = *(uintptr_t*)((uintptr_t)parms + g_canvas_param);
+    if (cv) {
+        draw_on_canvas(cv);
     }
 }
 
 int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_draw_cb = cb;
-    if (g_hud_vtable) return 0;
+    if (g_hooked_vtable) return 0;
     
-    bl1_log("ui_install: starting GFx Hook\n");
+    bl1_log("ui_install: starting SF Hook\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -133,26 +130,44 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -3;
     }
     
-    /* FIND THE SCALEFORM MOVIE */
-    uintptr_t gfx_movie = bl2_find_instance("GFxMoviePlayer");
-    if (!gfx_movie) gfx_movie = bl2_find_instance("WillowGFxMovie"); /* fallback name */
+    /* FIND THE SCALEFORM MOVIE INSTANCE */
+    uintptr_t gfx_movie = bl2_find_instance("StatusMenuGFxMovie");
+    if (!gfx_movie) gfx_movie = bl2_find_instance("WillowGFxMovie");
+    if (!gfx_movie) gfx_movie = bl2_find_instance("GFxMoviePlayer");
     
     if (gfx_movie) {
-        g_fn_gfx_postrender = bl2_find_function("GFxMoviePlayer", "PostRender");
-        if (!g_fn_gfx_postrender) g_fn_gfx_postrender = bl2_find_function("WillowGFxMovie", "PostRender");
+        uintptr_t fn_pr = bl2_find_function("StatusMenuGFxMovie", "PostRender");
+        if (!fn_pr) fn_pr = bl2_find_function("GFxMoviePlayer", "PostRender");
         
-        if (g_fn_gfx_postrender) {
+        if (fn_pr) {
+            g_canvas_param = bl2_param_offset(fn_pr, "Canvas");
+            if (g_canvas_param < 0) g_canvas_param = 0;
+            
             void** gfx_vt = *(void***)gfx_movie;
             g_orig_pe = (ProcessEvent_t)gfx_vt[g_pe_slot];
-            g_hud_vtable = gfx_vt;
+            g_hooked_vtable = gfx_vt;
             patch_ptr((uint64_t)&gfx_vt[g_pe_slot], (uint64_t)&gfx_pe_hook);
-            bl1_log("ui_install ok: Hooked GFxMoviePlayer at 0x%lx, PostRender at 0x%lx\n", (unsigned long)gfx_movie, (unsigned long)g_fn_gfx_postrender);
+            bl1_log("ui_install ok: Hooked GFx Movie at 0x%lx, PostRender at 0x%lx (param %d)\n", (unsigned long)gfx_movie, (unsigned long)fn_pr, g_canvas_param);
             return 0;
         }
     }
     
-    bl1_log("ui_install: FAILED to find GFxMoviePlayer\n");
+    bl1_log("ui_install: FAILED to find StatusMenuGFxMovie. Falling back to Viewport.\n");
+    
+    /* FALLBACK: Use Viewport again */
+    uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
+    if (vpc) {
+        uintptr_t fn_pr = bl2_find_function("WillowGameViewportClient", "PostRender");
+        g_canvas_param = bl2_param_offset(fn_pr, "Canvas");
+        void** vt = *(void***)vpc;
+        g_orig_pe = (ProcessEvent_t)vt[g_pe_slot];
+        g_hooked_vtable = vt;
+        patch_ptr((uint64_t)&vt[g_pe_slot], (uint64_t)&gfx_pe_hook);
+        bl1_log("ui_install ok: Fallback Viewport Hooked at 0x%lx\n", (unsigned long)vpc);
+        return 0;
+    }
+    
     return -5;
 }
 
-void ui_uninstall(void (*restore)(void)) { if (g_hud_vtable && restore) restore(); g_hud_vtable = NULL; }
+void ui_uninstall(void (*restore)(void)) { if (g_hooked_vtable && restore) restore(); g_hooked_vtable = NULL; }
