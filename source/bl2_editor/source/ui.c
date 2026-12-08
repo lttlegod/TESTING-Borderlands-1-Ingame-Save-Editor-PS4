@@ -13,7 +13,7 @@ static int g_pe_slot = 60;   /* Hardcoded from probe log */
 #define CV_CLIPX       0x70
 #define CV_CLIPY       0x74
 #define CV_DEFAULT_TEX 0xC0
-#define VPC_CANVAS_OFFSET 0x270  /* The exact offset for the Canvas inside WillowGameViewportClient */
+#define CORRECT_HUD_CANVAS 0x2E8  /* 744 in hex - found from your logs! */
 
 typedef void (*ProcessEvent_t)(void* self, void* fn, void* parms, void* result);
 
@@ -29,7 +29,8 @@ static void** g_hooked_vtable;
 static uintptr_t g_fn_setpos, g_fn_setcolor, g_fn_drawtext, g_fn_drawtile, g_fn_textsize;
 static uintptr_t g_font;
 static UiDraw g_draw_cb;
-static uintptr_t g_vpc_instance = 0; /* Store the viewport instance */
+static uintptr_t g_fn_hud_postrender;
+static int32_t g_hud_canvas_off = CORRECT_HUD_CANVAS;
 
 typedef struct { uint16_t* data; int32_t count, max; } FString;
 static uint16_t g_wbuf[256];
@@ -99,20 +100,13 @@ static void draw_on_canvas(uintptr_t cv) {
     busy = 0;
 }
 
-static void __attribute__((force_align_arg_pointer)) gfx_pe_hook(void* self, void* fn, void* parms, void* result) {
+static void __attribute__((force_align_arg_pointer)) hud_pe_hook(void* self, void* fn, void* parms, void* result) {
     g_orig_pe(self, fn, parms, result);
     
-    /* We are hooking the Viewport's ProcessEvent. We need to see if the function being called is PostRender */
-    if (fn && strcmp(bl2_object_name((uintptr_t)fn), "PostRender") != 0) return;
-    if (!g_draw_cb) return;
+    if ((uintptr_t)fn != g_fn_hud_postrender || !g_draw_cb || g_hud_canvas_off < 0) return;
     
-    /* 
-     * We do NOT read from 'parms' because PostRender() in BL1 takes no arguments!
-     * Instead, we read the Canvas pointer directly from the Viewport instance (self) 
-     * using the hardcoded offset 0x270.
-     */
-    uintptr_t cv = *(uintptr_t*)((uintptr_t)self + VPC_CANVAS_OFFSET);
-    
+    /* Read the Canvas from the HUD instance using the CORRECT offset (0x2E8) */
+    uintptr_t cv = *(uintptr_t*)((uintptr_t)self + g_hud_canvas_off);
     if (cv) {
         draw_on_canvas(cv);
     }
@@ -122,7 +116,7 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_draw_cb = cb;
     if (g_hooked_vtable) return 0;
     
-    bl1_log("ui_install: starting VPC Offset Hook\n");
+    bl1_log("ui_install: starting HUD Hook with corrected offset\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -136,19 +130,28 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -3;
     }
     
-    /* Find the Viewport */
-    g_vpc_instance = bl2_find_instance("WillowGameViewportClient");
-    if (!g_vpc_instance) {
-        bl1_log("ui_install: FAILED to find WillowGameViewportClient\n");
+    /* Find the HUD */
+    uintptr_t hud = bl2_find_instance("WillowHUD");
+    if (!hud) hud = bl2_find_instance("HUD");
+    if (!hud) {
+        bl1_log("ui_install: FAILED to find WillowHUD\n");
         return -2;
     }
     
-    void** vt = *(void***)g_vpc_instance;
+    g_fn_hud_postrender = bl2_find_function("WillowHUD", "PostRender");
+    if (!g_fn_hud_postrender) g_fn_hud_postrender = bl2_find_function("HUD", "PostRender");
+    
+    if (!g_fn_hud_postrender) {
+        bl1_log("ui_install: FAILED to find HUD PostRender\n");
+        return -4;
+    }
+    
+    void** vt = *(void***)hud;
     g_orig_pe = (ProcessEvent_t)vt[g_pe_slot];
     g_hooked_vtable = vt;
-    patch_ptr((uint64_t)&vt[g_pe_slot], (uint64_t)&gfx_pe_hook);
+    patch_ptr((uint64_t)&vt[g_pe_slot], (uint64_t)&hud_pe_hook);
     
-    bl1_log("ui_install ok: Hooked VPC at 0x%lx using internal Canvas offset 0x%x\n", (unsigned long)g_vpc_instance, VPC_CANVAS_OFFSET);
+    bl1_log("ui_install ok: Hooked HUD at 0x%lx, PostRender at 0x%lx, Canvas offset 0x%x\n", (unsigned long)hud, (unsigned long)g_fn_hud_postrender, g_hud_canvas_off);
     return 0;
 }
 
