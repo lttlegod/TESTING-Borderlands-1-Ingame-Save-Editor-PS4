@@ -8,12 +8,11 @@
 #include "ui.h"
 #include "style.h"
 
-static int g_pe_slot = 60;   /* Hardcoded from probe log */
+static int g_pe_slot = 60;
 #define CV_FONT        0x60
 #define CV_CLIPX       0x70
 #define CV_CLIPY       0x74
 #define CV_DEFAULT_TEX 0xC0
-#define CORRECT_HUD_CANVAS 0x2E8  /* 744 in hex - found from your logs! */
 
 typedef void (*ProcessEvent_t)(void* self, void* fn, void* parms, void* result);
 
@@ -30,7 +29,7 @@ static uintptr_t g_fn_setpos, g_fn_setcolor, g_fn_drawtext, g_fn_drawtile, g_fn_
 static uintptr_t g_font;
 static UiDraw g_draw_cb;
 static uintptr_t g_fn_hud_postrender;
-static int32_t g_hud_canvas_off = CORRECT_HUD_CANVAS;
+static int32_t g_hud_canvas_off = -1; /* We will find this dynamically */
 
 typedef struct { uint16_t* data; int32_t count, max; } FString;
 static uint16_t g_wbuf[256];
@@ -105,7 +104,7 @@ static void __attribute__((force_align_arg_pointer)) hud_pe_hook(void* self, voi
     
     if ((uintptr_t)fn != g_fn_hud_postrender || !g_draw_cb || g_hud_canvas_off < 0) return;
     
-    /* Read the Canvas from the HUD instance using the CORRECT offset (0x2E8) */
+    /* Read the Canvas from the HUD using the dynamically found offset */
     uintptr_t cv = *(uintptr_t*)((uintptr_t)self + g_hud_canvas_off);
     if (cv) {
         draw_on_canvas(cv);
@@ -116,7 +115,7 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_draw_cb = cb;
     if (g_hooked_vtable) return 0;
     
-    bl1_log("ui_install: starting HUD Hook with corrected offset\n");
+    bl1_log("ui_install: starting Dynamic HUD Hook\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -130,7 +129,6 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -3;
     }
     
-    /* Find the HUD */
     uintptr_t hud = bl2_find_instance("WillowHUD");
     if (!hud) hud = bl2_find_instance("HUD");
     if (!hud) {
@@ -146,12 +144,21 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -4;
     }
     
+    /* Dynamically find the Canvas property offset on the HUD class */
+    g_hud_canvas_off = bl2_prop_offset("WillowHUD", "Canvas");
+    if (g_hud_canvas_off < 0) g_hud_canvas_off = bl2_prop_offset("HUD", "Canvas");
+    
+    if (g_hud_canvas_off < 0) {
+        bl1_log("ui_install: FAILED to find dynamic Canvas offset\n");
+        return -5;
+    }
+    
     void** vt = *(void***)hud;
     g_orig_pe = (ProcessEvent_t)vt[g_pe_slot];
     g_hooked_vtable = vt;
     patch_ptr((uint64_t)&vt[g_pe_slot], (uint64_t)&hud_pe_hook);
     
-    bl1_log("ui_install ok: Hooked HUD at 0x%lx, PostRender at 0x%lx, Canvas offset 0x%x\n", (unsigned long)hud, (unsigned long)g_fn_hud_postrender, g_hud_canvas_off);
+    bl1_log("ui_install ok: Hooked HUD at 0x%lx, PostRender at 0x%lx, Dynamic Canvas offset 0x%x\n", (unsigned long)hud, (unsigned long)g_fn_hud_postrender, g_hud_canvas_off);
     return 0;
 }
 
