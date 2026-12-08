@@ -15,6 +15,7 @@ static int g_pe_slot = 60;
 #define CV_DEFAULT_TEX 0xC0
 
 typedef void (*ProcessEvent_t)(void* self, void* fn, void* parms, void* result);
+typedef void (*DrawText_t)(void* self, void* parms, void* result);
 
 void bl1_log(const char* fmt, ...) {
     FILE* f = fopen("/data/GoldHEN/bl1_log.txt", "a");
@@ -24,12 +25,11 @@ void bl1_log(const char* fmt, ...) {
 }
 
 static ProcessEvent_t g_orig_pe;
+static DrawText_t g_orig_drawtext;
 static void** g_hooked_vtable;
 static uintptr_t g_fn_setpos, g_fn_setcolor, g_fn_drawtext, g_fn_drawtile, g_fn_textsize;
 static uintptr_t g_font;
 static UiDraw g_draw_cb;
-static uintptr_t g_fn_hud_postrender;
-static int32_t g_hud_canvas_off = -1; /* We will find this dynamically */
 
 typedef struct { uint16_t* data; int32_t count, max; } FString;
 static uint16_t g_wbuf[256];
@@ -99,15 +99,14 @@ static void draw_on_canvas(uintptr_t cv) {
     busy = 0;
 }
 
-static void __attribute__((force_align_arg_pointer)) hud_pe_hook(void* self, void* fn, void* parms, void* result) {
-    g_orig_pe(self, fn, parms, result);
+/* Hook the ACTUAL DrawText function */
+static void __attribute__((force_align_arg_pointer)) drawtext_hook(void* self, void* parms, void* result) {
+    /* First, let the game draw its own text */
+    g_orig_drawtext(self, parms, result);
     
-    if ((uintptr_t)fn != g_fn_hud_postrender || !g_draw_cb || g_hud_canvas_off < 0) return;
-    
-    /* Read the Canvas from the HUD using the dynamically found offset */
-    uintptr_t cv = *(uintptr_t*)((uintptr_t)self + g_hud_canvas_off);
-    if (cv) {
-        draw_on_canvas(cv);
+    /* If our menu is open, inject our drawing right here */
+    if (g_draw_cb) {
+        draw_on_canvas((uintptr_t)self);
     }
 }
 
@@ -115,7 +114,7 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_draw_cb = cb;
     if (g_hooked_vtable) return 0;
     
-    bl1_log("ui_install: starting Dynamic HUD Hook\n");
+    bl1_log("ui_install: starting Direct DrawText Hook\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -124,41 +123,56 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_fn_textsize   = bl2_find_function("Canvas", "TextSize");
     g_font          = bl2_find_object("Font", "Font_Willowbody_18pt");
     
-    if (!g_fn_setpos || !g_fn_setcolor || !g_fn_drawtext || !g_fn_drawtile || !g_fn_textsize) {
-        bl1_log("ui_install: missing Canvas functions\n");
+    if (!g_fn_drawtext) {
+        bl1_log("ui_install: FAILED to find Canvas DrawText function address!\n");
         return -3;
     }
     
-    uintptr_t hud = bl2_find_instance("WillowHUD");
-    if (!hud) hud = bl2_find_instance("HUD");
-    if (!hud) {
-        bl1_log("ui_install: FAILED to find WillowHUD\n");
-        return -2;
-    }
+    /* 
+     * We found the function address. But how do we hook it?
+     * In UE3, functions are executed from the Virtual Table of the object.
+     * We need to find the vtable slot for DrawText.
+     * However, we can use the bl2_find_function to get the address, and then
+     * find the object instance, and patch its vtable.
+     */
+     
+    /* Instead of patching ProcessEvent (which is slow), let's find a Canvas instance */
+    uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
+    if (!vpc) return -2;
     
-    g_fn_hud_postrender = bl2_find_function("WillowHUD", "PostRender");
-    if (!g_fn_hud_postrender) g_fn_hud_postrender = bl2_find_function("HUD", "PostRender");
+    int32_t canvas_off = bl2_prop_offset("WillowGameViewportClient", "Canvas");
+    if (canvas_off < 0) return -4;
     
-    if (!g_fn_hud_postrender) {
-        bl1_log("ui_install: FAILED to find HUD PostRender\n");
-        return -4;
-    }
-    
-    /* Dynamically find the Canvas property offset on the HUD class */
-    g_hud_canvas_off = bl2_prop_offset("WillowHUD", "Canvas");
-    if (g_hud_canvas_off < 0) g_hud_canvas_off = bl2_prop_offset("HUD", "Canvas");
-    
-    if (g_hud_canvas_off < 0) {
-        bl1_log("ui_install: FAILED to find dynamic Canvas offset\n");
+    uintptr_t cv = *(uintptr_t*)(vpc + canvas_off);
+    if (!cv) {
+        bl1_log("ui_install: Canvas not initialized yet. Please open inventory and try again.\n");
         return -5;
     }
     
-    void** vt = *(void***)hud;
-    g_orig_pe = (ProcessEvent_t)vt[g_pe_slot];
-    g_hooked_vtable = vt;
-    patch_ptr((uint64_t)&vt[g_pe_slot], (uint64_t)&hud_pe_hook);
+    /* We hook the vtable of the Canvas object itself */
+    void** cv_vt = *(void***)cv;
     
-    bl1_log("ui_install ok: Hooked HUD at 0x%lx, PostRender at 0x%lx, Dynamic Canvas offset 0x%x\n", (unsigned long)hud, (unsigned long)g_fn_hud_postrender, g_hud_canvas_off);
+    /* Find the index of DrawText in the vtable. We can cheat because we know DrawText is around index 64-70 usually. 
+       But to be safe, we use a trick: We look for the function address in the vtable. */
+       
+    int drawtext_slot = -1;
+    for (int i = 0; i < 200; i++) {
+        if ((uintptr_t)cv_vt[i] == g_fn_drawtext) {
+            drawtext_slot = i;
+            break;
+        }
+    }
+    
+    if (drawtext_slot == -1) {
+        bl1_log("ui_install: Could not find DrawText in Canvas vtable\n");
+        return -6;
+    }
+    
+    g_orig_drawtext = (DrawText_t)cv_vt[drawtext_slot];
+    g_hooked_vtable = cv_vt;
+    patch_ptr((uint64_t)&cv_vt[drawtext_slot], (uint64_t)&drawtext_hook);
+    
+    bl1_log("ui_install ok: Hooked Canvas->DrawText at slot %d! (func 0x%lx)\n", drawtext_slot, (unsigned long)g_fn_drawtext);
     return 0;
 }
 
