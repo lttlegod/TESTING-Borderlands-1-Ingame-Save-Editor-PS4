@@ -432,4 +432,262 @@ static void draw_menu(void) {
         if (*top + vis < t->n) ui_text(x + w - 40 * s, ry0 + vis * lr - 4 * s, "v", 0.7f * s);
         for (int k = 0; k < vis; k++) {
             int i = *top + k;
-            Item
+            Item* it = &t->items[i];
+            bool sel = (i == g_sel[g_tab]);
+            float ry = ry0 + k * lr;
+            if (it->action) { draw_row(x, ry, w, lr, s, sel, it->label, sel ? "press X" : "", NULL); continue; }
+            int64_t live = 0; bool ok = it->get(&live) == 0;
+            fmt_num(num, sizeof(num), t->edit[i]);
+            if (g_tab == TAB_SDU) { size_t l = strlen(num); snprintf(num + l, sizeof(num) - l, " / %lld", (long long)it->max); }
+            if (g_tab == TAB_CHEATS && it->max == 1) snprintf(num, sizeof(num), "%s", t->edit[i] ? "ON" : "OFF");
+            if (!ok) snprintf(val, sizeof(val), g_tab == TAB_SDU && i == SDU_AMMO_GRENADE ? "equip a grenade mod" : "unavailable");
+            else if (sel) snprintf(val, sizeof(val), "<  %s  >", num);
+            else snprintf(val, sizeof(val), "%s", num);
+            note[0] = 0;
+            if (ok && live != t->edit[i]) { char cn[32]; fmt_num(cn, sizeof(cn), live); snprintf(note, sizeof(note), g_tab == TAB_CHEATS ? "press X to apply" : "now %s", cn); }
+            draw_row(x, ry, w, lr, s, sel, it->label, val, note);
+        }
+    } else {
+        int cat = g_cat;
+        bool in_cat = cat >= 0 && cat < g_ncats;
+        int n = in_cat ? g_cats[cat].count : g_ncats;
+        int sel = in_cat ? g_code_sel : g_sel[TAB_SPAWNER];
+        if (sel >= n) sel = 0;
+        int* top = in_cat ? (int*)&g_code_top : (int*)&g_cat_top;
+        if (sel < *top) *top = sel;
+        if (sel >= *top + VISIBLE_CODES) *top = sel - VISIBLE_CODES + 1;
+        int freeslots = bl2_backpack_free();
+        char info[128], lv[24], where[64];
+        if (g_spawn_level > 0) snprintf(lv, sizeof(lv), "%d", g_spawn_level); else snprintf(lv, sizeof(lv), "Original");
+        if (in_cat) snprintf(where, sizeof(where), "%s (%d)", g_cats[cat].name, n);
+        else snprintf(where, sizeof(where), "%d codes", g_ncodes);
+        if (freeslots >= 0) snprintf(info, sizeof(info), "%s   |   Spawn level: <  %s  >   |   backpack: %d free", where, lv, freeslots);
+        else snprintf(info, sizeof(info), "%s   |   Spawn level: <  %s  >", where, lv);
+        ui_color(220, 245, 255, 255);
+        ui_text(x + 26 * s, ry0 + 2 * s, info, 0.7f * s);
+        float lr = row * 0.82f, ly = ry0 + 28 * s;
+        if (g_ncodes == 0) {
+            ui_color(255, 235, 200, 255);
+            ui_text(x + 26 * s, ly + 10 * s, "No codes found. Add  Name = BL2(...)  lines to", 0.75f * s);
+            ui_text(x + 26 * s, ly + 40 * s, CODES_PATH "  then press [] to reload", 0.75f * s);
+        }
+        for (int k = 0; k < VISIBLE_CODES && *top + k < n; k++) {
+            int i = *top + k;
+            if (in_cat) draw_row(x, ly + k * lr, w, lr, s, i == sel, g_codes[g_cats[cat].first + i].name, i == sel ? "X  spawn" : "", NULL);
+            else {
+                char cnt[32]; snprintf(cnt, sizeof(cnt), i == sel ? "%d items   X  open" : "%d items", g_cats[i].count);
+                draw_row(x, ly + k * lr, w, lr, s, i == sel, g_cats[i].name, cnt, NULL);
+            }
+        }
+        ui_color(200, 255, 230, 255);
+        if (*top > 0) ui_text(x + w - 40 * s, ly - 22 * s, "^", 0.8f * s);
+        if (*top + VISIBLE_CODES < n) ui_text(x + w - 40 * s, ly + VISIBLE_CODES * lr - 6 * s, "v", 0.8f * s);
+    }
+
+    float fy = y + h - foot + 10 * s;
+    ui_rect(x, y + h - foot, w, foot, 0.0f, 0.0f, 0.0f, 0.30f);
+    ui_color(220, 235, 240, 255);
+    ui_text(x + 20 * s, fy, g_tables[g_tab].items
+            ? "L1/R1 tab   Up/Down select   Left/Right change   L2/R2 -10/+10   X apply   [] reset   O close"
+            : g_cat >= 0
+            ? "L1/R1 tab   Up/Down select   Left/Right level   L2/R2 -10/+10   X spawn   [] reload   O back"
+            : "L1/R1 tab   Up/Down select   Left/Right level   L2/R2 -10/+10   X open   [] reload   O close", 0.66f * s);
+    if (g_status_frames > 0) { ui_color(170, 255, 190, 255); ui_text(x + 20 * s, fy + 28 * s, g_status, 0.8f * s); }
+}
+
+#define API_READ 1
+#define API_READSTATE 2
+#define HOLD_READS 12
+typedef struct { int32_t api, handle; uint32_t prev; int32_t hold; } Stream;
+static Stream g_owner = {0, -1, 0, 0};
+static bool g_latched = false;
+static struct {
+    char magic[8];
+    uint32_t reads[3], last_buttons[3], toggles, ignored;
+    int32_t last_handle[3], owner_api, owner_handle, ui_install_result;
+} g_diag = {{'B', 'L', '2', 'E', 'D', 'I', 'A', 'G'}};
+
+static void open_menu(void) {
+    if (!g_ui_ready) {
+        int r = bl2_init();
+        if (r == 0) r = ui_install(draw_menu, patch_ptr) == 0 ? 0 : -10;
+        g_diag.ui_install_result = r;
+        bl1_log("open_menu: first open, bl2_init/ui_install result=%d\n", r);
+        if (r != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: load into gameplay first"); return; }
+        g_ui_ready = true;
+    } else if (bl2_init() != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: load into gameplay first"); return; }
+    g_pending_load = 1;
+    g_open = true;
+    style_request_fonts();
+}
+
+static void hint_when_in_game(void) {
+    static bool shown = false;
+    static uint32_t reads = 0;
+    if (shown || ++reads % 600) return;
+    if (bl2_init() == 0) { shown = true; NotifyStatic(ICON_URI, "Hold L3 + R3 to open the BL1 menu"); }
+}
+
+static void handle_buttons(int32_t api, int32_t handle, const ScePadData* d) {
+    uint32_t b = d->buttons;
+    g_diag.reads[api]++; g_diag.last_buttons[api] = b; g_diag.last_handle[api] = handle;
+    hint_when_in_game();
+    if ((g_diag.reads[0] + g_diag.reads[1] + g_diag.reads[2]) % 300 == 1)
+        bl1_log("pad: reads=%u/%u/%u buttons=%x/%x/%x ignored=%u owner_api=%d owner_handle=%d toggles=%u open=%d ui_ready=%d\n",
+                g_diag.reads[0], g_diag.reads[1], g_diag.reads[2], g_diag.last_buttons[0], g_diag.last_buttons[1], g_diag.last_buttons[2],
+                g_diag.ignored, g_diag.owner_api, g_diag.owner_handle, g_diag.toggles, (int)g_open, (int)g_ui_ready);
+    if (!d->connected || (b & SCE_PAD_BUTTON_INTERCEPTED) || __builtin_popcount(b & 0xFFFF) > 6) { g_diag.ignored++; return; }
+    if (g_owner.handle == -1 && b) { g_owner.api = api; g_owner.handle = handle; g_owner.prev = b; bl1_log("pad owner set: api=%d handle=%d buttons=%x\n", api, handle, b); }
+    if (api != g_owner.api || handle != g_owner.handle) {
+        static int other_combo_logs;
+        if ((b & SCE_PAD_BUTTON_L3) && (b & SCE_PAD_BUTTON_R3) && other_combo_logs++ < 10)
+            bl1_log("L3+R3 seen on a different pad stream: api=%d handle=%d (owner is api=%d handle=%d)\n", api, handle, g_owner.api, g_owner.handle);
+        return;
+    }
+    g_diag.owner_api = api; g_diag.owner_handle = handle;
+
+    uint32_t pressed = b & ~g_owner.prev; g_owner.prev = b;
+    bool combo = (b & SCE_PAD_BUTTON_L3) && (b & SCE_PAD_BUTTON_R3);
+    g_owner.hold = combo ? g_owner.hold + 1 : 0;
+    if (combo && g_owner.hold == 1) bl1_log("L3+R3 pressed on owner stream\n");
+    if (!(b & (SCE_PAD_BUTTON_L3 | SCE_PAD_BUTTON_R3))) g_latched = false;
+    if (combo) {
+        if (g_owner.hold >= HOLD_READS && !g_latched) {
+            g_latched = true; g_diag.toggles++;
+            bl1_log("combo held long enough: toggling menu (was open=%d)\n", (int)g_open);
+            if (g_open) g_open = false; else open_menu();
+        }
+        return;
+    }
+    if (!g_open) return;
+    int dir = (pressed & SCE_PAD_BUTTON_RIGHT) ? 1 : (pressed & SCE_PAD_BUTTON_LEFT) ? -1 : 0;
+    int mult = (b & SCE_PAD_BUTTON_R2) ? 10 : 1;
+    if (!dir && (pressed & SCE_PAD_BUTTON_R2)) { dir = 1; mult = 10; }
+    if (!dir && (pressed & SCE_PAD_BUTTON_L2)) { dir = -1; mult = 10; }
+    if (pressed & SCE_PAD_BUTTON_R1) { g_tab = (g_tab + 1) % N_TABS; if (g_tab == TAB_STYLE) style_request_fonts(); return; }
+    if (pressed & SCE_PAD_BUTTON_L1) { g_tab = (g_tab + N_TABS - 1) % N_TABS; if (g_tab == TAB_STYLE) style_request_fonts(); return; }
+    if (g_tab == TAB_STYLE) {
+        if (pressed & SCE_PAD_BUTTON_CIRCLE) { g_open = false; return; }
+        if (pressed & SCE_PAD_BUTTON_DOWN) g_style_sel = (g_style_sel + 1) % STYLE_ROWS;
+        else if (pressed & SCE_PAD_BUTTON_UP) g_style_sel = (g_style_sel + STYLE_ROWS - 1) % STYLE_ROWS;
+        else if (dir && g_style_sel != STYLE_RESET) style_change(g_style_sel, dir);
+        else if ((pressed & SCE_PAD_BUTTON_CROSS) && g_style_sel == STYLE_RESET) { style_change(STYLE_RESET, 1); status("Menu style reset to defaults"); }
+        return;
+    }
+#ifdef PERSONAL
+    if (g_tab == TAB_RANDO) {
+        int n = rando_rows();
+        if (pressed & SCE_PAD_BUTTON_CIRCLE) { g_open = false; return; }
+        if (pressed & SCE_PAD_BUTTON_DOWN) g_rando_sel = (g_rando_sel + 1) % n;
+        else if (pressed & SCE_PAD_BUTTON_UP) g_rando_sel = (g_rando_sel + n - 1) % n;
+        else if (dir && g_rando_act < 0) { g_rando_dir = dir; g_rando_act = g_rando_sel; }
+        else if ((pressed & SCE_PAD_BUTTON_CROSS) && g_rando_act < 0) { g_rando_dir = 0; g_rando_act = g_rando_sel; }
+        return;
+    }
+#endif
+    bool in_cat = g_tab == TAB_SPAWNER && g_cat >= 0 && g_cat < g_ncats;
+    if (pressed & SCE_PAD_BUTTON_CIRCLE) { if (in_cat) g_cat = -1; else g_open = false; return; }
+    Table* t = &g_tables[g_tab];
+    int rows = t->items ? t->n : in_cat ? g_cats[g_cat].count : g_ncats;
+    if (rows < 1) rows = 1;
+    int* sel = in_cat ? (int*)&g_code_sel : (int*)&g_sel[g_tab];
+    if (*sel >= rows) *sel = 0;
+    int step = (g_tab == TAB_SPAWNER) ? mult : 1;
+    if (pressed & SCE_PAD_BUTTON_DOWN) { *sel = (*sel + step) % rows; return; }
+    if (pressed & SCE_PAD_BUTTON_UP) { *sel = ((*sel - step) % rows + rows) % rows; return; }
+
+    if (t->items) {
+        Item* it = &t->items[*sel];
+        if (it->action) { if (pressed & SCE_PAD_BUTTON_CROSS) g_pending_action = PENDING(g_tab, *sel); return; }
+        if (dir) {
+            int64_t v = t->edit[*sel] + dir * it->step * mult;
+            t->edit[*sel] = v < it->min ? it->min : v > it->max ? it->max : v;
+        }
+        else if (pressed & SCE_PAD_BUTTON_CROSS) g_pending_apply = PENDING(g_tab, *sel);
+        else if (pressed & SCE_PAD_BUTTON_SQUARE) g_pending_reset = PENDING(g_tab, *sel);
+    } else {
+        if (dir) { int v = g_spawn_level + dir * mult; g_spawn_level = v < 0 ? 0 : v > 80 ? 80 : v; }
+        else if (pressed & SCE_PAD_BUTTON_CROSS) {
+            if (in_cat) g_pending_spawn = g_cats[g_cat].first + *sel;
+            else if (g_ncats > 0) { g_cat = *sel; g_code_sel = 0; g_code_top = 0; }
+        }
+        else if (pressed & SCE_PAD_BUTTON_SQUARE) g_pending_reload = 1;
+    }
+}
+
+static void filter(int32_t api, int32_t handle, ScePadData* d) {
+    handle_buttons(api, handle, d);
+    if (g_open) {
+        d->buttons = 0;
+        d->leftStick.x = d->leftStick.y = d->rightStick.x = d->rightStick.y = 0x80;
+        d->analogButtons.l2 = d->analogButtons.r2 = 0;
+    }
+}
+
+int32_t attr_entry scePadRead_hook(int32_t handle, ScePadData* data, int32_t num) {
+    int ret = scePadReadExt(handle, data, num);
+    if (ret > 0) filter(API_READ, handle, &data[ret - 1]);
+    return ret;
+}
+int32_t attr_entry scePadReadState_hook(int32_t handle, ScePadData* data) {
+    int ret = scePadReadStateExt(handle, data);
+    if (ret == 0) filter(API_READSTATE, handle, data);
+    return ret;
+}
+
+s32 attr_public attr_entry plugin_load(s32 argc, const char* argv[]) {
+    struct proc_info info;
+    memset(&info, 0, sizeof(info));
+    if (sys_sdk_proc_info(&info) != 0) return 0;
+    {
+        FILE* lf = fopen("/data/GoldHEN/bl1_log.txt", "w"); if (lf) fclose(lf);
+        bl1_log("plugin_load: base=0x%lx name=%s\n", (unsigned long)info.base_address, info.name);
+        extern void bl1_scan_start(uint64_t base);
+        bl1_scan_start(info.base_address);   /* one-time layout dump */
+    }
+    if (g_hooked) return 0;
+    bl2_set_base(info.base_address);
+    style_init("/data/GoldHEN/bl2_editor_style.ini", bl2_fonts, bl2_object_name);
+#ifdef PERSONAL
+    rando_boot();
+#endif
+    char module[256];
+    snprintf(module, sizeof(module), "/%s/common/lib/%s", sceKernelGetFsSandboxRandomWord(), "libScePad.sprx");
+    int h = 0; sys_dynlib_load_prx(module, &h);
+    const uint8_t* pr = (const uint8_t*)(uint64_t)scePadRead;
+    const uint8_t* prs = (const uint8_t*)(uint64_t)scePadReadState;
+    if (pr[0] != 0x31 || pr[2] != 0xE9 || prs[0] != 0x31 || prs[2] != 0xE9) {
+        NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: unexpected libScePad layout - not hooking");
+        return 0;
+    }
+    g_readExtPatch = (Patcher*)malloc(sizeof(Patcher)); g_readStateExtPatch = (Patcher*)malloc(sizeof(Patcher));
+    Patcher_Construct(g_readExtPatch); Patcher_Construct(g_readStateExtPatch);
+    uint8_t xor_ecx_ecx[5] = {0x31, 0xC9, 0x90, 0x90, 0x90};
+    Patcher_Install_Patch(g_readExtPatch, (uint64_t)scePadReadExt, xor_ecx_ecx, sizeof(xor_ecx_ecx));
+    uint8_t xor_edx_edx[5] = {0x31, 0xD2, 0x90, 0x90, 0x90};
+    Patcher_Install_Patch(g_readStateExtPatch, (uint64_t)scePadReadStateExt, xor_edx_edx, sizeof(xor_edx_edx));
+    g_readHook = (Patcher*)malloc(sizeof(Patcher)); g_readStateHook = (Patcher*)malloc(sizeof(Patcher));
+    install_abs_jump(g_readHook, (uint64_t)scePadRead, (void*)&scePadRead_hook);
+    install_abs_jump(g_readStateHook, (uint64_t)scePadReadState, (void*)&scePadReadState_hook);
+    g_hooked = true;
+    NotifyStatic(ICON_URI, "BL1 menu loaded - hold L3+R3 in game (based on the BL2 editor by Toweliee)");
+    return 0;
+}
+
+s32 attr_public attr_entry plugin_unload(s32 argc, const char* argv[]) {
+    if (g_hooked) {
+        ui_uninstall(restore_ptr);
+        Patcher_Restore_Patch(g_readHook); Patcher_Restore_Patch(g_readStateHook);
+        Patcher_Restore_Patch(g_readExtPatch); Patcher_Restore_Patch(g_readStateExtPatch);
+                if (g_speedPatch) Patcher_Restore_Patch(g_speedPatch);
+#ifdef PERSONAL
+        rando_unhook();
+#endif
+
+        g_hooked = false;
+    }
+    return 0;
+}
+
+s32 attr_module_hidden attr_entry module_start(s64 argc, const void* args) { return 0; }
+s32 attr_module_hidden attr_entry module_stop(s64 argc, const void* args) { return 0; }
