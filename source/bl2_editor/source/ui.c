@@ -103,7 +103,7 @@ static void __attribute__((force_align_arg_pointer)) gfx_tick_hook(void* self, f
     g_orig_tick(self, delta, result);
     
     if (g_draw_cb) {
-        /* Try to find the active Viewport Canvas */
+        /* Find the Viewport Canvas to draw on */
         uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
         if (vpc) {
             int32_t cv_off = bl2_prop_offset("WillowGameViewportClient", "Canvas");
@@ -119,7 +119,7 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     if (g_hooked) return 0;
     g_draw_cb = cb;
     
-    bl1_log("ui_install: starting Signature Scan GFx Hook\n");
+    bl1_log("ui_install: starting Manual Signature Scan\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -128,34 +128,29 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_fn_textsize   = bl2_find_function("Canvas", "TextSize");
     g_font          = bl2_find_object("Font", "Font_Willowbody_18pt");
     
-    if (!g_fn_drawtext) return -3;
+    if (!g_fn_drawtext) {
+        bl1_log("ui_install: FAILED to find Canvas functions!\n");
+        return -3;
+    }
     
-    /* We use the string we found in the hex dump to locate the class */
-    uintptr_t gfx_movie = bl2_find_instance("StatusMenuGFxMovie");
-    
-    /* If it's not in memory yet, we force it by finding the base class */
+    /* Search for the GFxMoviePlayer class */
+    uintptr_t gfx_movie = bl2_find_instance("GFxMoviePlayer");
     if (!gfx_movie) gfx_movie = bl2_find_instance("WillowGFxMovie");
-    if (!gfx_movie) gfx_movie = bl2_find_instance("GFxMoviePlayer");
+    if (!gfx_movie) gfx_movie = bl2_find_instance("StatusMenuGFxMovie");
     
     if (!gfx_movie) {
-        bl1_log("ui_install: FAILED to find GFx movie instance. Open inventory first!\n");
+        bl1_log("ui_install: FAILED to find GFx movie instance! Did you open the inventory?\n");
         return -4;
     }
     
     void** vt = *(void***)gfx_movie;
     
-    /* 
-     * We hook the 3rd slot (Tick). In UE3, the vtable layout for UObject is:
-     * 0: Destructor
-     * 1: ProcessEvent
-     * 2: Tick (or similar update loop)
-     * We jump to slot 2 (which is index 2).
-     */
+    /* In UE3, slot 2 is almost always Tick or Render */
     g_orig_tick = (Tick_t)vt[2];
     patch_ptr((uint64_t)&vt[2], (uint64_t)&gfx_tick_hook);
     
     g_hooked = 1;
-    bl1_log("ui_install ok: Brute-forced GFx Tick at slot 2 (Addr 0x%lx)\n", (unsigned long)g_orig_tick);
+    bl1_log("ui_install ok: Hooked GFx slot 2 (Addr 0x%lx)\n", (unsigned long)g_orig_tick);
     return 0;
 }
 
