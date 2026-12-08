@@ -509,15 +509,10 @@ static struct {
 
 static void open_menu(void) {
     if (!g_ui_ready) {
-        /* 1. Initialize the BL1 memory reader first */
-        bl2_init(); 
-        
-        /* 2. Now install the UI hook */
+        /* BYPASS BL2 INIT: We are testing the UI hook without Borderlands 2 memory! */
         int r = ui_install(draw_menu, patch_ptr) == 0 ? 0 : -10;
         g_diag.ui_install_result = r;
         bl1_log("open_menu: first open, ui_install result=%d\n", r);
-        
-        /* 3. Open the menu even if UI fails, so we can test blind */
         if (r != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: UI install failed"); return; }
         g_ui_ready = true;
     }
