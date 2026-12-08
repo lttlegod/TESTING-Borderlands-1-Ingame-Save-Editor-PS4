@@ -99,12 +99,11 @@ static void draw_on_canvas(uintptr_t cv) {
     busy = 0;
 }
 
-/* Hook the ACTUAL DrawText function */
 static void __attribute__((force_align_arg_pointer)) drawtext_hook(void* self, void* parms, void* result) {
-    /* First, let the game draw its own text */
+    /* Draw the game's text first */
     g_orig_drawtext(self, parms, result);
     
-    /* If our menu is open, inject our drawing right here */
+    /* Then draw our menu */
     if (g_draw_cb) {
         draw_on_canvas((uintptr_t)self);
     }
@@ -128,33 +127,17 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -3;
     }
     
-    /* 
-     * We found the function address. But how do we hook it?
-     * In UE3, functions are executed from the Virtual Table of the object.
-     * We need to find the vtable slot for DrawText.
-     * However, we can use the bl2_find_function to get the address, and then
-     * find the object instance, and patch its vtable.
-     */
-     
-    /* Instead of patching ProcessEvent (which is slow), let's find a Canvas instance */
-    uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
-    if (!vpc) return -2;
-    
-    int32_t canvas_off = bl2_prop_offset("WillowGameViewportClient", "Canvas");
-    if (canvas_off < 0) return -4;
-    
-    uintptr_t cv = *(uintptr_t*)(vpc + canvas_off);
+    /* Find a Canvas instance directly, bypassing the Viewport dependency */
+    uintptr_t cv = bl2_find_instance("Canvas");
     if (!cv) {
-        bl1_log("ui_install: Canvas not initialized yet. Please open inventory and try again.\n");
+        bl1_log("ui_install: FAILED to find a Canvas instance in memory!\n");
         return -5;
     }
     
     /* We hook the vtable of the Canvas object itself */
     void** cv_vt = *(void***)cv;
     
-    /* Find the index of DrawText in the vtable. We can cheat because we know DrawText is around index 64-70 usually. 
-       But to be safe, we use a trick: We look for the function address in the vtable. */
-       
+    /* Find the index of DrawText in the vtable */
     int drawtext_slot = -1;
     for (int i = 0; i < 200; i++) {
         if ((uintptr_t)cv_vt[i] == g_fn_drawtext) {
@@ -172,7 +155,7 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_hooked_vtable = cv_vt;
     patch_ptr((uint64_t)&cv_vt[drawtext_slot], (uint64_t)&drawtext_hook);
     
-    bl1_log("ui_install ok: Hooked Canvas->DrawText at slot %d! (func 0x%lx)\n", drawtext_slot, (unsigned long)g_fn_drawtext);
+    bl1_log("ui_install ok: Hooked Canvas->DrawText at slot %d! (Canvas 0x%lx, func 0x%lx)\n", drawtext_slot, (unsigned long)cv, (unsigned long)g_fn_drawtext);
     return 0;
 }
 
