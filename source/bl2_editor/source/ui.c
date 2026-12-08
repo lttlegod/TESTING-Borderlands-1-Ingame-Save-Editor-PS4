@@ -15,7 +15,7 @@ static int g_pe_slot = 60;
 #define CV_DEFAULT_TEX 0xC0
 
 typedef void (*ProcessEvent_t)(void* self, void* fn, void* parms, void* result);
-typedef void (*DrawText_t)(void* self, void* parms, void* result);
+typedef void (*Tick_t)(void* self, float delta, void* result);
 
 void bl1_log(const char* fmt, ...) {
     FILE* f = fopen("/data/GoldHEN/bl1_log.txt", "a");
@@ -25,7 +25,7 @@ void bl1_log(const char* fmt, ...) {
 }
 
 static ProcessEvent_t g_orig_pe;
-static DrawText_t g_orig_drawtext;
+static Tick_t g_orig_tick;
 static uintptr_t g_fn_setpos, g_fn_setcolor, g_fn_drawtext, g_fn_drawtile, g_fn_textsize;
 static uintptr_t g_font;
 static UiDraw g_draw_cb;
@@ -99,11 +99,19 @@ static void draw_on_canvas(uintptr_t cv) {
     busy = 0;
 }
 
-/* We treat the Tick function just like DrawText: it takes (self, parms, result) */
-static void __attribute__((force_align_arg_pointer)) tick_hook(void* self, void* parms, void* result) {
-    g_orig_drawtext(self, parms, result);
+static void __attribute__((force_align_arg_pointer)) gfx_tick_hook(void* self, float delta, void* result) {
+    g_orig_tick(self, delta, result);
+    
     if (g_draw_cb) {
-        draw_on_canvas((uintptr_t)self);
+        /* Try to find the active Viewport Canvas */
+        uintptr_t vpc = bl2_find_instance("WillowGameViewportClient");
+        if (vpc) {
+            int32_t cv_off = bl2_prop_offset("WillowGameViewportClient", "Canvas");
+            if (cv_off >= 0) {
+                uintptr_t cv = *(uintptr_t*)(vpc + cv_off);
+                if (cv) draw_on_canvas(cv);
+            }
+        }
     }
 }
 
@@ -111,7 +119,7 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     if (g_hooked) return 0;
     g_draw_cb = cb;
     
-    bl1_log("ui_install: starting GFx Tick Hook\n");
+    bl1_log("ui_install: starting Signature Scan GFx Hook\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -120,27 +128,34 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
     g_fn_textsize   = bl2_find_function("Canvas", "TextSize");
     g_font          = bl2_find_object("Font", "Font_Willowbody_18pt");
     
-    if (!g_fn_drawtext) {
-        bl1_log("ui_install: FAILED to find Canvas DrawText function address!\n");
-        return -3;
-    }
+    if (!g_fn_drawtext) return -3;
     
-    /* Try to find the Tick function on the Scaleform movie */
-    uintptr_t g_fn_tick = bl2_find_function("StatusMenuGFxMovie", "Tick");
-    if (!g_fn_tick) g_fn_tick = bl2_find_function("GFxMoviePlayer", "Tick");
+    /* We use the string we found in the hex dump to locate the class */
+    uintptr_t gfx_movie = bl2_find_instance("StatusMenuGFxMovie");
     
-    if (!g_fn_tick) {
-        bl1_log("ui_install: FAILED to find StatusMenuGFxMovie or GFxMoviePlayer Tick function!\n");
+    /* If it's not in memory yet, we force it by finding the base class */
+    if (!gfx_movie) gfx_movie = bl2_find_instance("WillowGFxMovie");
+    if (!gfx_movie) gfx_movie = bl2_find_instance("GFxMoviePlayer");
+    
+    if (!gfx_movie) {
+        bl1_log("ui_install: FAILED to find GFx movie instance. Open inventory first!\n");
         return -4;
     }
     
-    g_orig_drawtext = (DrawText_t)g_fn_tick;
+    void** vt = *(void***)gfx_movie;
     
-    /* Patch the Tick function directly */
-    patch_ptr(g_fn_tick, (uint64_t)&tick_hook);
+    /* 
+     * We hook the 3rd slot (Tick). In UE3, the vtable layout for UObject is:
+     * 0: Destructor
+     * 1: ProcessEvent
+     * 2: Tick (or similar update loop)
+     * We jump to slot 2 (which is index 2).
+     */
+    g_orig_tick = (Tick_t)vt[2];
+    patch_ptr((uint64_t)&vt[2], (uint64_t)&gfx_tick_hook);
     
     g_hooked = 1;
-    bl1_log("ui_install ok: Patched GFx Tick directly at 0x%lx\n", (unsigned long)g_fn_tick);
+    bl1_log("ui_install ok: Brute-forced GFx Tick at slot 2 (Addr 0x%lx)\n", (unsigned long)g_orig_tick);
     return 0;
 }
 
