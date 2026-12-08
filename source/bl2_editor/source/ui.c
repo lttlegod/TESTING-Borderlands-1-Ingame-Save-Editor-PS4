@@ -29,6 +29,7 @@ static DrawText_t g_orig_drawtext;
 static uintptr_t g_fn_setpos, g_fn_setcolor, g_fn_drawtext, g_fn_drawtile, g_fn_textsize;
 static uintptr_t g_font;
 static UiDraw g_draw_cb;
+static int g_hooked = 0;
 
 typedef struct { uint16_t* data; int32_t count, max; } FString;
 static uint16_t g_wbuf[256];
@@ -98,7 +99,8 @@ static void draw_on_canvas(uintptr_t cv) {
     busy = 0;
 }
 
-static void __attribute__((force_align_arg_pointer)) drawtext_hook(void* self, void* parms, void* result) {
+/* We treat the Tick function just like DrawText: it takes (self, parms, result) */
+static void __attribute__((force_align_arg_pointer)) tick_hook(void* self, void* parms, void* result) {
     g_orig_drawtext(self, parms, result);
     if (g_draw_cb) {
         draw_on_canvas((uintptr_t)self);
@@ -106,9 +108,10 @@ static void __attribute__((force_align_arg_pointer)) drawtext_hook(void* self, v
 }
 
 int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
+    if (g_hooked) return 0;
     g_draw_cb = cb;
     
-    bl1_log("ui_install: starting Direct Jump Hook\n");
+    bl1_log("ui_install: starting GFx Tick Hook\n");
 
     g_fn_setpos     = bl2_find_function("Canvas", "SetPos");
     g_fn_setcolor   = bl2_find_function("Canvas", "SetDrawColor");
@@ -122,13 +125,22 @@ int ui_install(UiDraw cb, void (*patch_ptr)(uint64_t at, uint64_t value)) {
         return -3;
     }
     
-    /* We use the patch_ptr to overwrite the first few bytes of DrawText with a jump to our hook */
-    g_orig_drawtext = (DrawText_t)g_fn_drawtext;
+    /* Try to find the Tick function on the Scaleform movie */
+    uintptr_t g_fn_tick = bl2_find_function("StatusMenuGFxMovie", "Tick");
+    if (!g_fn_tick) g_fn_tick = bl2_find_function("GFxMoviePlayer", "Tick");
     
-    /* The patch_ptr function in main.c installs a 12-byte absolute jump */
-    patch_ptr(g_fn_drawtext, (uint64_t)&drawtext_hook);
+    if (!g_fn_tick) {
+        bl1_log("ui_install: FAILED to find StatusMenuGFxMovie or GFxMoviePlayer Tick function!\n");
+        return -4;
+    }
     
-    bl1_log("ui_install ok: Patched DrawText directly at 0x%lx\n", (unsigned long)g_fn_drawtext);
+    g_orig_drawtext = (DrawText_t)g_fn_tick;
+    
+    /* Patch the Tick function directly */
+    patch_ptr(g_fn_tick, (uint64_t)&tick_hook);
+    
+    g_hooked = 1;
+    bl1_log("ui_install ok: Patched GFx Tick directly at 0x%lx\n", (unsigned long)g_fn_tick);
     return 0;
 }
 
