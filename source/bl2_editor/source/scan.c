@@ -231,7 +231,7 @@ static void* probe_thread(void* arg) {
     if (!g_probe_base || !rd(g_probe_base + 0x21A5EB0ULL, t, 16)) { bl1_log("probe: cannot read the name table header\n"); scePthreadExit(NULL); return NULL; }
     memcpy(&g_names_data, t, 8); memcpy(&g_names_count, t + 8, 4);
     bl1_log("probe: names=%d, watching %d slots per vtable\n", g_names_count, NSLOT - 1);
-    static uint64_t prev[PROBE_TOTAL];
+    static uint64_t prev[PROBE_TOTAL], snap[PROBE_TOTAL];
     for (int round = 1; round <= 14; round++) {
         sceKernelUsleep(5000000u);
         bl1_log("---- probe round %d ----\n", round);
@@ -243,6 +243,22 @@ static void* probe_thread(void* arg) {
             bl1_log("  %s slot %d: +%lu calls (total %lu)  arg1=0x%lx arg2=0x%lx  [arg2 name=%s class=%s]\n", g_probe_label[i / NSLOT], i % NSLOT,
                     (unsigned long)(c - prev[i]), (unsigned long)c, (unsigned long)bl1_a1[i], (unsigned long)bl1_a2[i], ok ? nm : "?", ok ? cn : "?");
             prev[i] = c;
+        }
+        /* decide: the busiest slot whose 2nd argument is a "Function" object is ProcessEvent */
+        int best = -1; unsigned long bestn = 0;
+        for (int i = 0; i < PROBE_TOTAL; i++) {
+            uint64_t dc = bl1_cnt[i] - snap[i];
+            snap[i] = bl1_cnt[i];
+            if (dc < 20) continue;
+            char nm[64], cn[64];
+            if (probe_name_of(bl1_a2[i], nm, sizeof(nm), cn, sizeof(cn)) && strcmp(cn, "Function") == 0 && dc > bestn) { best = i % NSLOT; bestn = (unsigned long)dc; }
+        }
+        if (best > 0) {
+            bl1_log("probe: FOUND ProcessEvent = vtable slot %d (%lu calls this round)\n", best, bestn);
+            FILE* ff = fopen("/data/GoldHEN/bl1_pe_slot.txt", "w");
+            if (ff) { fprintf(ff, "%d\n", best); fclose(ff); }
+            NotifyStatic(TEX_ICON_SYSTEM, "BL1: found the game event slot - restart the game");
+            break;
         }
     }
     bl1_log("probe finished\n");
