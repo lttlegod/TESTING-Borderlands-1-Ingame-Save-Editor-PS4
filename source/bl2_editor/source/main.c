@@ -58,7 +58,7 @@ typedef struct {
 static int unlock_cosmetics(void) { return bl2_unlock_all_cosmetics(); }
 
 static Item g_items[] = {
-    {"Money",           bl2_get_money,         bl2_set_money,         100000, 0, 2147483647},
+    {"Money", bl2_get_money, bl2_set_money, 10000, 0, 9999999},
     {"Eridium",         bl2_get_eridium,       bl2_set_eridium,       10,     0, 2147483647},
     {"Seraph Crystals", bl2_get_seraph,        bl2_set_seraph,        10,     0, 999},
     {"Torgue Tokens",   bl2_get_torgue,        bl2_set_torgue,        10,     0, 999},
