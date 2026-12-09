@@ -434,7 +434,7 @@ static int set_i32(uintptr_t obj, int32_t off, int64_t v) {
     if (!obj || off < 0) return -1; *(int32_t*)(obj + off) = (int32_t)v; return 0;
 }
 
-/* We write to the WillowPlayerController now, not the ReplicationInfo */
+/* We write to both the Controller and the ReplicationInfo to prevent the game from resetting it */
 int bl2_get_money(int64_t* out) {
     uintptr_t pc = bl2_find_instance("WillowPlayerController");
     if (!pc) return -1;
@@ -462,24 +462,18 @@ int bl2_set_money(int64_t value) {
     
     if (off_pc < 0 && off_pri < 0) return -2;
     
-    /* Write to the ReplicationInfo (client side) */
+    /* Read current, add the value, write back to ReplicationInfo */
     if (off_pri >= 0 && pri) {
         int32_t current = *(int32_t*)(pri + off_pri);
         *(int32_t*)(pri + off_pri) = current + (int32_t)value;
     }
     
-    /* Write to the Controller (server side) */
+    /* Read current, add the value, write back to Controller */
     if (off_pc >= 0 && pc) {
         int32_t current = *(int32_t*)(pc + off_pc);
         *(int32_t*)(pc + off_pc) = current + (int32_t)value;
     }
     
-    return 0;
-}
-    
-    /* Read current, add the value, write back */
-    int32_t current = *(int32_t*)(pc + off);
-    *(int32_t*)(pc + off) = current + (int32_t)value;
     return 0;
 }
 
