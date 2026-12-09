@@ -433,32 +433,46 @@ static int get_i32(uintptr_t obj, int32_t off, int64_t* out) {
 static int set_i32(uintptr_t obj, int32_t off, int64_t v) {
     if (!obj || off < 0) return -1; *(int32_t*)(obj + off) = (int32_t)v; return 0;
 }
-/* Borderlands 1 has one currency (cash): CurrencyOnHand, followed by LastKnownCurrencyOnHand */
-static int get_currency(int idx, int64_t* out) {
-    uintptr_t pri = bl2_find_instance("WillowPlayerReplicationInfo");
-    if (!pri) return -1;
-    int32_t off = bl2_prop_offset("WillowPlayerReplicationInfo", "CurrencyOnHand");
-    if (off < 0) return -2;
-    *out = *(int32_t*)(pri + off);
-    return 0;
-}
-static int set_currency(int idx, int64_t v) {
-    uintptr_t pri = bl2_find_instance("WillowPlayerReplicationInfo");
-    if (!pri) return -1;
-    int32_t off = bl2_prop_offset("WillowPlayerReplicationInfo", "CurrencyOnHand");
-    if (off < 0) return -2;
-    *(int32_t*)(pri + off) = (int32_t)v;
+
+/* We write to the WillowPlayerController now, not the ReplicationInfo */
+int bl2_get_money(int64_t* out) {
+    uintptr_t pc = bl2_find_instance("WillowPlayerController");
+    if (!pc) return -1;
+    int32_t off = bl2_prop_offset("WillowPlayerController", "CurrencyOnHand");
+    if (off < 0) {
+        uintptr_t pri = bl2_find_instance("WillowPlayerReplicationInfo");
+        if (!pri) return -1;
+        off = bl2_prop_offset("WillowPlayerReplicationInfo", "CurrencyOnHand");
+        if (off < 0) return -2;
+        *out = *(int32_t*)(pri + off);
+        return 0;
+    }
+    *out = *(int32_t*)(pc + off); 
     return 0;
 }
 
-int bl2_get_money(int64_t* o)          { return get_currency(CUR_CREDITS, o); }
-int bl2_set_money(int64_t v)           { return set_currency(CUR_CREDITS, v); }
-int bl2_get_eridium(int64_t* o)        { return get_currency(CUR_ERIDIUM, o); }
-int bl2_set_eridium(int64_t v)         { return set_currency(CUR_ERIDIUM, v); }
-int bl2_get_seraph(int64_t* o)         { return get_currency(CUR_SERAPH, o); }
-int bl2_set_seraph(int64_t v)          { return set_currency(CUR_SERAPH, v); }
-int bl2_get_torgue(int64_t* o)         { return get_currency(CUR_TORGUE, o); }
-int bl2_set_torgue(int64_t v)          { return set_currency(CUR_TORGUE, v); }
+int bl2_set_money(int64_t value) {
+    uintptr_t pc = bl2_find_instance("WillowPlayerController");
+    if (!pc) return -1;
+    int32_t off = bl2_prop_offset("WillowPlayerController", "CurrencyOnHand");
+    if (off < 0) {
+        uintptr_t pri = bl2_find_instance("WillowPlayerReplicationInfo");
+        if (!pri) return -1;
+        off = bl2_prop_offset("WillowPlayerReplicationInfo", "CurrencyOnHand");
+        if (off < 0) return -2;
+        *(int32_t*)(pri + off) = (int32_t)value;
+        return 0;
+    }
+    *(int32_t*)(pc + off) = (int32_t)value;
+    return 0;
+}
+
+int bl2_get_eridium(int64_t* o)        { return get_i32(g_pri, -1, o); }
+int bl2_set_eridium(int64_t v)         { return set_i32(g_pri, -1, v); }
+int bl2_get_seraph(int64_t* o)         { return get_i32(g_pri, -1, o); }
+int bl2_set_seraph(int64_t v)          { return set_i32(g_pri, -1, v); }
+int bl2_get_torgue(int64_t* o)         { return get_i32(g_pri, -1, o); }
+int bl2_set_torgue(int64_t v)          { return set_i32(g_pri, -1, v); }
 int bl2_get_skill_points(int64_t* o)   { return get_i32(g_pri, g_off_skill, o); }
 int bl2_set_skill_points(int64_t v)    { return set_i32(g_pri, g_off_skill, v); }
 int bl2_get_badass_tokens(int64_t* o)  { return get_i32(g_pc, g_off_tokens, o); }
