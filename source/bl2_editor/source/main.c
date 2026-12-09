@@ -516,6 +516,15 @@ static void open_menu(void) {
         if (r != 0) { NotifyStatic(TEX_ICON_SYSTEM, "BL1 Menu: UI install failed"); return; }
         g_ui_ready = true;
     }
+    
+    /* DIAGNOSTIC: Check if we can actually find the money */
+    int64_t test_money = 0;
+    if (bl2_get_money(&test_money) == 0) {
+        bl1_log("DIAGNOSTIC: Money Found! Current balance = %lld\n", (long long)test_money);
+    } else {
+        bl1_log("DIAGNOSTIC: Money FAILED! Could not read CurrencyOnHand.\n");
+    }
+
     g_pending_load = 1;
     g_open = true;
     style_request_fonts();
@@ -602,6 +611,7 @@ static void handle_buttons(int32_t api, int32_t handle, const ScePadData* d) {
         if (dir) {
             int64_t v = t->edit[*sel] + dir * it->step * mult;
             t->edit[*sel] = v < it->min ? it->min : v > it->max ? it->max : v;
+            bl1_log("MENU: Adjusted %s by %d (New value: %lld)\n", it->label, dir * (int)it->step, (long long)t->edit[*sel]);
         }
         else if (pressed & SCE_PAD_BUTTON_CROSS) g_pending_apply = PENDING(g_tab, *sel);
         else if (pressed & SCE_PAD_BUTTON_SQUARE) g_pending_reset = PENDING(g_tab, *sel);
