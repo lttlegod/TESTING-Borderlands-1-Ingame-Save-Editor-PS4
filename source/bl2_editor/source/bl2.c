@@ -454,16 +454,23 @@ int bl2_get_money(int64_t* out) {
 int bl2_set_money(int64_t value) {
     uintptr_t pc = bl2_find_instance("WillowPlayerController");
     if (!pc) return -1;
+    
     int32_t off = bl2_prop_offset("WillowPlayerController", "CurrencyOnHand");
     if (off < 0) {
         uintptr_t pri = bl2_find_instance("WillowPlayerReplicationInfo");
         if (!pri) return -1;
         off = bl2_prop_offset("WillowPlayerReplicationInfo", "CurrencyOnHand");
         if (off < 0) return -2;
-        *(int32_t*)(pri + off) = (int32_t)value;
+        
+        /* Read current, add the value, write back */
+        int32_t current = *(int32_t*)(pri + off);
+        *(int32_t*)(pri + off) = current + (int32_t)value;
         return 0;
     }
-    *(int32_t*)(pc + off) = (int32_t)value;
+    
+    /* Read current, add the value, write back */
+    int32_t current = *(int32_t*)(pc + off);
+    *(int32_t*)(pc + off) = current + (int32_t)value;
     return 0;
 }
 
